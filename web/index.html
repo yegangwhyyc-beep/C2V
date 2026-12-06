@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>产品知识视频工坊</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a6ed1'/%3E%3Ctext x='32' y='44' font-size='34' font-family='Arial' font-weight='bold' text-anchor='middle' fill='white'%3EP%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">P</div>
+      <div class="brand-text">
+        <div class="brand-title">产品知识视频工坊</div>
+        <div class="brand-sub">Managed Agents · 知识视频场景</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="api-pill" id="apiPill" title="API Key 仅在服务端使用">
+        <span class="pill-dot"></span>
+        <span id="apiPillText">检测服务中…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <form id="jobForm" class="card form-card" novalidate>
+        <div class="card-head">
+          <h2>新建讲解视频</h2>
+          <p>选择领域并上传产品资料，描述讲解目标，自动生成带画面、配音和字幕的成片。</p>
+        </div>
+
+        <label class="field">
+          <span class="field-label">视频标题 <em>*</em></span>
+          <input id="titleInput" name="title" maxlength="80" required
+                 placeholder="例如：产品标准操作流程讲解" />
+        </label>
+
+        <div class="field">
+          <span class="field-label">讲解材料 <em class="muted">PDF / Word / TXT</em></span>
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="上传讲解材料">
+            <input type="file" id="fileInput" accept=".pdf,.doc,.docx,.txt" hidden />
+            <div class="dz-empty" id="dzEmpty">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" />
+                <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" />
+              </svg>
+              <div><strong>点击或拖拽上传材料</strong></div>
+              <small>PDF 原样上传；Word、TXT 自动提取正文</small>
+            </div>
+            <div class="dz-file hidden" id="dzFile">
+              <div class="file-badge" id="fileBadge">PDF</div>
+              <div class="file-meta">
+                <strong id="fileName"></strong>
+                <span id="fileSize"></span>
+              </div>
+              <button type="button" class="icon-btn" id="clearFile" aria-label="移除文件">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <label class="field">
+          <span class="field-label">所属领域</span>
+          <select id="domainSelect" name="domain"></select>
+        </label>
+
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">内容主题</span>
+            <select id="topicSelect" name="topic"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">目标受众</span>
+            <select id="audienceSelect" name="audience"></select>
+          </label>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <span class="field-label">目标时长</span>
+            <div class="segmented" id="durationGroup">
+              <button type="button" data-value="60">60s</button>
+              <button type="button" data-value="90" class="active">90s</button>
+              <button type="button" data-value="120">120s</button>
+              <button type="button" data-value="180">180s</button>
+            </div>
+          </div>
+          <label class="field">
+            <span class="field-label">视频语言</span>
+            <select id="languageSelect" name="language"></select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="field-label">讲解要求 <em class="muted">可选</em></span>
+          <textarea id="promptInput" rows="4" maxlength="2000"
+                    placeholder="例如：讲清产品的操作步骤、关键参数和注意事项。"></textarea>
+          <div class="preset-row" id="presetRow"></div>
+        </label>
+
+        <button class="primary-btn" id="submitBtn" type="submit">
+          <span class="btn-label">开始制作视频</span>
+          <span class="spinner hidden" aria-hidden="true"></span>
+        </button>
+        <p class="form-note">时长、语言与风格为制作目标，非精确保证。视频生成通常需要数分钟，页面会实时显示进度。</p>
+      </form>
+
+      <section class="card jobs-card">
+        <div class="card-head slim">
+          <h2>任务记录</h2>
+          <button class="text-btn" id="refreshJobs" type="button">刷新</button>
+        </div>
+        <div class="job-list" id="jobList"></div>
+      </section>
+    </aside>
+
+    <section class="content">
+      <div class="empty-state card" id="emptyState">
+        <div class="empty-art" aria-hidden="true">
+          <div class="art-frame">
+            <div class="art-line w70"></div>
+            <div class="art-line w45"></div>
+            <div class="art-line w60"></div>
+            <div class="art-play"></div>
+          </div>
+        </div>
+        <h2>从一份产品资料，到一条可用的讲解视频</h2>
+        <p>左侧选择领域并上传材料，系统会调用知识视频场景完成脚本编写、画面制作、旁白配音与字幕合成。</p>
+        <div class="flow-row">
+          <div class="flow-step"><span>01</span>提交材料</div>
+          <div class="flow-arrow"></div>
+          <div class="flow-step"><span>02</span>实时生成</div>
+          <div class="flow-arrow"></div>
+          <div class="flow-step"><span>03</span>预览下载</div>
+        </div>
+      </div>
+
+      <article class="job-view hidden" id="jobView">
+        <div class="card job-head">
+          <div class="job-head-main">
+            <div class="job-status-line">
+              <span class="status-badge" id="statusBadge">生成中</span>
+              <span class="job-time" id="jobTime"></span>
+            </div>
+            <h2 id="jobTitle">—</h2>
+            <div class="chip-row" id="jobChips"></div>
+          </div>
+          <div class="job-head-side">
+            <div class="session-box">
+              <span class="muted">会话 ID</span>
+              <code id="sessionId">—</code>
+              <button class="icon-btn" id="copySession" type="button" aria-label="复制会话 ID">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="9" width="11" height="11" rx="2" />
+                  <path d="M15 5.5A1.5 1.5 0 0 0 13.5 4h-8A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15" />
+                </svg>
+              </button>
+            </div>
+            <button class="cancel-btn hidden" id="cancelJob" type="button">取消任务</button>
+          </div>
+        </div>
+
+        <div class="card stepper-card">
+          <ol class="stepper" id="stepper"></ol>
+        </div>
+
+        <div class="job-grid">
+          <div class="card timeline-card">
+            <div class="card-head slim">
+              <h2>制作进度</h2>
+              <span class="live-indicator" id="liveIndicator"><span class="pulse"></span>实时</span>
+            </div>
+            <div class="timeline" id="timeline"></div>
+          </div>
+
+          <div class="result-col">
+            <div class="card result-card">
+              <div class="card-head slim">
+                <h2>成片</h2>
+                <span class="muted" id="resultMeta"></span>
+              </div>
+              <div id="resultBody"></div>
+            </div>
+
+            <div class="card reply-card hidden" id="replyCard">
+              <div class="card-head slim"><h2>补充说明 / 确认方案</h2></div>
+              <p class="reply-hint">当 Agent 请求确认方案或补充材料时，可在此回复或上传材料，提交后会继续在同一会话中制作。</p>
+              <textarea id="replyInput" rows="3" placeholder="例如：按推荐方案继续制作，并补充说明……"></textarea>
+              <div class="reply-attach-row">
+                <label class="reply-attach-btn">
+                  <input type="file" id="replyFileInput" accept=".pdf,.doc,.docx,.txt" multiple hidden />
+                  添加附件
+                </label>
+                <span class="reply-file-note">支持 PDF / Word / TXT，最多 5 份</span>
+              </div>
+              <div class="reply-files hidden" id="replyFiles"></div>
+              <button class="secondary-btn" id="replyBtn" type="button">提交补充说明</button>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

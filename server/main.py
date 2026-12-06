@@ -1,0 +1,306 @@
+"""FastAPI 入口：任务管理、SSE 实时转发、成片托管。"""
+
+import asyncio
+import json
+import logging
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import config, jobs, prompts, store
+from .ark import ArkClient, ArkError
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("product_video")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    store.init()
+    jobs.resume_jobs()
+    logger.info("产品知识视频工坊已启动，数据目录：%s", config.DATA_DIR)
+    yield
+    for task in list(jobs.TASKS.values()):
+        task.cancel()
+    await asyncio.gather(*jobs.TASKS.values(), return_exceptions=True)
+
+
+class _NoCacheStaticFiles(StaticFiles):
+    """静态资源每次回源校验，避免修复后浏览器继续使用缓存的旧脚本。"""
+
+    async def get_response(self, path: str, scope: dict) -> Any:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
+
+app = FastAPI(title="产品知识视频工坊", lifespan=lifespan)
+app.mount("/static", _NoCacheStaticFiles(directory=str(config.WEB_DIR)), name="static")
+
+
+MAX_REPLY_FILES = 5
+
+
+async def _save_material(material: UploadFile) -> tuple[str, str, str]:
+    """校验并落盘单个上传文件，返回 (文件名, 类型, 路径)。"""
+    suffix = Path(material.filename or "").suffix.lower()
+    kind = config.SUPPORTED_MATERIALS.get(suffix)
+    if not kind:
+        raise HTTPException(
+            status_code=400,
+            detail="材料仅支持 PDF、Word（.doc/.docx）或 TXT 文件",
+        )
+    config.ensure_dirs()
+    dest = config.MATERIAL_DIR / f"{uuid.uuid4().hex}{suffix}"
+    size = 0
+    try:
+        with dest.open("wb") as fh:
+            while True:
+                chunk = await material.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > config.MAX_MATERIAL_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"材料文件超过 {config.MAX_MATERIAL_BYTES // (1024 * 1024)} MB 限制",
+                    )
+                fh.write(chunk)
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
+    if size == 0:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="材料文件为空")
+    return material.filename or dest.name, kind, str(dest)
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(
+        config.WEB_DIR / "index.html",
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "api_configured": bool(config.ARK_API_KEY),
+        "base_url": config.ARK_BASE_URL,
+        "scene": config.SCENE,
+    }
+
+
+@app.get("/api/meta")
+async def meta() -> dict[str, Any]:
+    return {
+        "domains": prompts.domain_options(),
+        "audiences": [
+            {"value": key, "label": value} for key, value in prompts.AUDIENCES.items()
+        ],
+        "languages": [
+            {"value": key, "label": value} for key, value in prompts.LANGUAGES.items()
+        ],
+        "durations": [60, 90, 120, 180],
+    }
+
+
+@app.post("/api/jobs")
+async def create_job(
+    title: str = Form(...),
+    prompt: str = Form(""),
+    domain: str = Form("sap"),
+    topic: str = Form("GENERAL"),
+    audience: str = Form("keyuser"),
+    duration: int = Form(90),
+    language: str = Form("zh"),
+    material: UploadFile | None = File(None),
+) -> dict[str, Any]:
+    if not config.ARK_API_KEY:
+        raise HTTPException(
+            status_code=400,
+            detail="服务端未配置 ARK_API_KEY，请复制 .env.example 为 .env 并填入 API Key 后重启服务",
+        )
+    title = title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="请填写视频标题")
+    if len(title.encode("utf-8")) > 255:
+        raise HTTPException(status_code=400, detail="标题过长，请控制在 255 字节以内")
+    domain, topic = prompts.resolve(domain, topic)
+    if audience not in prompts.AUDIENCES:
+        audience = "keyuser"
+    if language not in prompts.LANGUAGES:
+        language = "zh"
+    duration = max(30, min(int(duration), 600))
+
+    material_name = None
+    material_kind = None
+    material_path = None
+    if material is not None and material.filename:
+        material_name, material_kind, material_path = await _save_material(material)
+
+    job = store.create_job(
+        client_job_id=uuid.uuid4().hex,
+        title=title,
+        domain=domain,
+        topic=topic,
+        audience=audience,
+        duration=duration,
+        language=language,
+        prompt=prompt.strip(),
+        material_name=material_name,
+        material_kind=material_kind,
+        material_path=material_path,
+    )
+    jobs.start_job(job["id"])
+    return job
+
+
+@app.get("/api/jobs")
+async def list_jobs(limit: int = 30) -> list[dict[str, Any]]:
+    return store.list_jobs(limit=max(1, min(limit, 100)))
+
+
+@app.get("/api/jobs/{job_id}")
+async def get_job(job_id: str, after: int = 0) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    merged = dict(job)
+    merged["events"] = store.get_events(job_id, after_rev=max(0, after))
+    return merged
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if job["status"] in ("completed", "failed", "cancelled"):
+        raise HTTPException(status_code=400, detail="任务已结束，无需取消")
+    updated = await jobs.cancel_job(job_id)
+    return updated or job
+
+
+@app.post("/api/jobs/{job_id}/reply")
+async def reply(
+    job_id: str,
+    text: str = Form(""),
+    materials: list[UploadFile] = File(default=[]),
+) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    text = text.strip()
+    if len(materials) > MAX_REPLY_FILES:
+        raise HTTPException(
+            status_code=400, detail=f"一次最多补充 {MAX_REPLY_FILES} 份材料"
+        )
+    has_file = any(item.filename for item in materials)
+    if not text and not has_file:
+        raise HTTPException(status_code=400, detail="请输入补充内容或上传材料")
+    if not job.get("session_id"):
+        raise HTTPException(status_code=400, detail="任务尚未创建会话，暂时无法补充说明")
+    if job["status"] == "completed":
+        raise HTTPException(status_code=400, detail="任务已完成，无需补充说明")
+    if job["status"] == "failed":
+        raise HTTPException(status_code=400, detail="任务已失败，请重新创建任务")
+    if job["status"] == "cancelled":
+        raise HTTPException(status_code=400, detail="任务已取消，请重新创建任务")
+    saved: list[dict[str, str]] = []
+    for item in materials:
+        if not item.filename:
+            continue
+        name, kind, path = await _save_material(item)
+        saved.append({"name": name, "kind": kind, "path": path})
+    try:
+        await jobs.submit_reply(job, text, saved)
+    except ArkError as exc:
+        raise HTTPException(status_code=502, detail=exc.display()) from exc
+    updated = store.get_job(job_id)
+    return updated or job
+
+
+@app.get("/api/jobs/{job_id}/stream")
+async def stream_job(job_id: str, request: Request, after: int = 0) -> StreamingResponse:
+    if not store.get_job(job_id):
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    last_event_id = request.headers.get("last-event-id")
+    cursor = max(after, int(last_event_id) if last_event_id and last_event_id.isdigit() else 0)
+
+    async def event_generator():
+        nonlocal cursor
+        last_signature = None
+        last_ping = asyncio.get_running_loop().time()
+        while True:
+            if await request.is_disconnected():
+                break
+            job = store.get_job(job_id)
+            if not job:
+                break
+            signature = (
+                job["status"],
+                job["stage"],
+                job["stage_detail"],
+                job["updated_at"],
+                job["video_name"],
+                job["error"],
+            )
+            if signature != last_signature:
+                last_signature = signature
+                yield f"event: job\ndata: {json.dumps(job, ensure_ascii=False)}\n\n"
+
+            events = store.get_events(job_id, after_rev=cursor)
+            for event in events:
+                cursor = max(cursor, int(event["rev"]))
+                yield (
+                    f"id: {event['rev']}\n"
+                    f"event: event\n"
+                    f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                )
+
+            if job["status"] in ("completed", "failed", "cancelled"):
+                yield f"event: done\ndata: {json.dumps(job, ensure_ascii=False)}\n\n"
+                break
+
+            now = asyncio.get_running_loop().time()
+            if now - last_ping > 12:
+                last_ping = now
+                yield ": ping\n\n"
+            await asyncio.sleep(0.6)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/media/{job_id}/{filename}")
+async def media(job_id: str, filename: str, download: int = 0) -> FileResponse:
+    job = store.get_job(job_id)
+    if not job or job.get("video_name") != filename or Path(filename).name != filename:
+        raise HTTPException(status_code=404, detail="成片不存在")
+    path = config.VIDEO_DIR / filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="成片文件已丢失")
+    return FileResponse(
+        path,
+        media_type="video/mp4",
+        filename=filename if download else None,
+    )

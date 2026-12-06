@@ -1,0 +1,993 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+
+const STATUS_TEXT = {
+  queued: "排队中",
+  running: "生成中",
+  completed: "已完成",
+  failed: "制作失败",
+  cancelled: "已取消",
+};
+
+const STAGES = [
+  { key: "creating_session", label: "创建会话" },
+  { key: "preparing_material", label: "准备材料" },
+  { key: "submitting", label: "提交制作" },
+  { key: "generating", label: "视频生成" },
+  { key: "downloading", label: "下载成片" },
+];
+
+const EVENT_META = {
+  message: { icon: "AI", label: "Agent" },
+  tool: { icon: "TL", label: "工具调用" },
+  tool_result: { icon: "RT", label: "工具返回" },
+  system: { icon: "SYS", label: "系统" },
+  user: { icon: "YOU", label: "你的补充" },
+  result: { icon: "OK", label: "结果" },
+  error: { icon: "!", label: "错误" },
+};
+
+const FALLBACK_META = {
+  domains: [
+    {
+      value: "sap",
+      label: "SAP 软件",
+      default_topic: "GENERAL",
+      title_hint: "例如：采购订单创建（ME21N）标准流程",
+      prompt_hint: "例如：以采购订单创建为例，重点讲清 ME21N 的字段填写顺序、校验规则和常见报错。",
+      presets: [
+        { label: "采购订单 ME21N", text: "以采购订单创建为例，重点讲清 ME21N 的字段填写顺序、供应商与物料主数据校验、保存后的单据状态，以及常见报错的处理方式。" },
+        { label: "成本中心月结", text: "讲清成本中心月结的完整步骤：费用归集、分摊分配、差异分析，以及月结前需要检查的关键数据。" },
+        { label: "销售到收款", text: "从销售订单 VA01 到交货 VL01N 再到开票 VF01，完整演示销售到收款流程，说明每一步的单据流转和状态变化。" },
+      ],
+      topics: [
+        { value: "GENERAL", label: "SAP 跨模块端到端业务流程" },
+        { value: "FI", label: "FI 财务会计" },
+        { value: "CO", label: "CO 管理会计" },
+        { value: "MM", label: "MM 物料管理" },
+        { value: "SD", label: "SD 销售与分销" },
+        { value: "PP", label: "PP 生产计划" },
+        { value: "HCM", label: "HCM 人力资源" },
+        { value: "ABAP", label: "ABAP 开发" },
+        { value: "BASIS", label: "BASIS 运维" },
+      ],
+    },
+    {
+      value: "vehicle",
+      label: "汽车操作",
+      default_topic: "GENERAL",
+      title_hint: "例如：新能源车充电操作与异常处理",
+      prompt_hint: "例如：以家用新能源车为例，讲清充电前准备、充电枪连接、充电中状态查看与异常处理。",
+      presets: [
+        { label: "充电操作", text: "以家用新能源车为例，讲清充电前准备、充电枪连接、充电中状态查看，以及充电异常的排查与处理。" },
+        { label: "仪表警示灯", text: "讲清仪表盘常见警示灯的含义与处理方式：从指示灯颜色分级讲到典型故障灯亮起后的应对步骤。" },
+        { label: "自适应巡航", text: "演示自适应巡航的开启条件、设定车速与跟车距离、临时接管和退出方式，并说明使用中的安全注意事项。" },
+      ],
+      topics: [
+        { value: "GENERAL", label: "汽车全场景操作" },
+        { value: "DRIVE", label: "启动与基础驾驶" },
+        { value: "CHARGE", label: "充电与续航管理" },
+        { value: "COCKPIT", label: "车机与智能座舱" },
+        { value: "ADAS", label: "智能驾驶辅助" },
+        { value: "SERVICE", label: "保养与故障处理" },
+      ],
+    },
+    {
+      value: "medical",
+      label: "医疗器械",
+      default_topic: "GENERAL",
+      title_hint: "例如：监护仪开机自检与日常维护",
+      prompt_hint: "例如：从开机自检讲起，说明自检项目、指示灯判读和异常处理。",
+      presets: [
+        { label: "开机自检", text: "从设备开机讲起，说明自检项目、指示灯状态判读、耗材/附件检查，以及自检不通过时的处理方式。" },
+        { label: "标准操作", text: "按真实临床使用顺序演示设备标准操作流程：患者/样本准备、参数选择、执行操作、结果确认与关机。" },
+        { label: "日常维护", text: "讲清设备的日常清洁、消毒、易耗件更换与周期保养要点，并强调操作中的感染控制与安全规范。" },
+      ],
+      topics: [
+        { value: "GENERAL", label: "设备全流程操作" },
+        { value: "STARTUP", label: "开机自检与准备" },
+        { value: "OPERATION", label: "标准操作流程" },
+        { value: "PARAM", label: "参数设置与调整" },
+        { value: "MAINT", label: "清洁与日常维护" },
+        { value: "TROUBLE", label: "故障处理与安全" },
+      ],
+    },
+    {
+      value: "fire",
+      label: "消防设备",
+      default_topic: "GENERAL",
+      title_hint: "例如：手提式灭火器检查与使用",
+      prompt_hint: "例如：演示干粉灭火器的检查与使用要领，说明适用火灾类型和安全距离。",
+      presets: [
+        { label: "灭火器使用", text: "演示手提式干粉灭火器的检查与使用：提、拔、握、压的操作要领，适用火灾类型与安全距离。" },
+        { label: "消火栓操作", text: "讲清室内消火栓的组成、开箱取带、连接水枪、开阀供水的完整步骤与两人配合要点。" },
+        { label: "火灾报警", text: "说明火灾报警系统的日常状态判读、火警与故障的区别、报警后的确认与处置流程。" },
+      ],
+      topics: [
+        { value: "GENERAL", label: "消防设备综合操作" },
+        { value: "EXTINGUISHER", label: "灭火器使用与检查" },
+        { value: "HYDRANT", label: "消防栓与供水" },
+        { value: "ALARM", label: "火灾报警系统" },
+        { value: "ESCAPE", label: "应急疏散与逃生" },
+        { value: "INSPECT", label: "日常巡检与维护" },
+      ],
+    },
+    {
+      value: "other",
+      label: "其他通用产品",
+      default_topic: "GENERAL",
+      title_hint: "例如：产品基础操作入门",
+      prompt_hint: "例如：讲清产品的准备、基础操作步骤和常见问题处理。",
+      presets: [
+        { label: "产品使用入门", text: "从零开始讲清产品的安装/准备、基础操作、关键状态确认和常见问题处理。" },
+        { label: "故障排查", text: "按现象 → 原因 → 处理 → 验证的顺序讲清常见故障的排查思路与处理步骤。" },
+      ],
+      topics: [{ value: "GENERAL", label: "通用产品操作" }],
+    },
+  ],
+  audiences: [
+    { value: "newbie", label: "新员工 / 零基础业务用户" },
+    { value: "keyuser", label: "业务关键用户" },
+    { value: "consultant", label: "实施顾问" },
+    { value: "manager", label: "管理层" },
+  ],
+  languages: [
+    { value: "zh", label: "中文" },
+    { value: "en", label: "英文" },
+  ],
+};
+
+const state = {
+  meta: FALLBACK_META,
+  health: null,
+  jobs: [],
+  currentJob: null,
+  events: new Map(),
+  lastRev: 0,
+  es: null,
+  snapshotTimer: null,
+  selectedFile: null,
+  replyFiles: [],
+  duration: 90,
+  submitting: false,
+  cancelling: false,
+};
+
+document.addEventListener("DOMContentLoaded", init);
+
+async function init() {
+  bindForm();
+  bindDomain();
+  bindDropzone();
+  bindReply();
+  bindJobList();
+  bindCopySession();
+  bindCancel();
+  await Promise.allSettled([loadHealth(), loadMeta()]);
+  await loadJobs();
+  const jobId = jobIdFromHash();
+  if (jobId) openJob(jobId);
+  setInterval(tickElapsed, 1000);
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const shell = document.querySelector(".video-shell.is-fullscreen");
+    if (shell) exitVideoFullscreen(shell);
+  });
+  window.addEventListener("hashchange", () => {
+    const id = jobIdFromHash();
+    if (id && (!state.currentJob || state.currentJob.id !== id)) openJob(id);
+  });
+}
+
+/* ------------------------------------------------------------------ 基础工具 */
+
+function jobIdFromHash() {
+  const match = window.location.hash.match(/job=([A-Za-z0-9-]+)/);
+  return match ? match[1] : null;
+}
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[char]));
+}
+
+function escAttr(value) {
+  return esc(value).replace(/`/g, "&#96;");
+}
+
+function linkify(text) {
+  const raw = String(text ?? "");
+  const pattern = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s<>"'`]+)/g;
+  let html = "";
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(raw)) !== null) {
+    html += esc(raw.slice(last, match.index));
+    const url = match[2] || match[3];
+    const label = match[1] || url;
+    html += `<a href="${escAttr(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;
+    last = pattern.lastIndex;
+  }
+  html += esc(raw.slice(last));
+  return html.replace(/\n/g, "<br>");
+}
+
+function fmtBytes(bytes) {
+  if (!bytes && bytes !== 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fmtClock(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+function fmtDateTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function fmtElapsed(startIso, endIso) {
+  const start = new Date(startIso).getTime();
+  if (Number.isNaN(start)) return "--:--";
+  const end = endIso ? new Date(endIso).getTime() : Date.now();
+  const seconds = Math.max(0, Math.floor((end - start) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function statusText(job) {
+  if (job.status === "running" && job.waiting) return "等待中";
+  return STATUS_TEXT[job.status] || job.status;
+}
+
+function labelOf(list, value) {
+  const found = (list || []).find((item) => item.value === value);
+  return found ? found.label : value || "";
+}
+
+function toast(message, type = "") {
+  const node = $("#toast");
+  node.textContent = message;
+  node.className = `toast show ${type}`.trim();
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => {
+    node.className = "toast";
+  }, 3600);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    let message = `请求失败（HTTP ${response.status}）`;
+    try {
+      const data = await response.json();
+      if (typeof data.detail === "string") {
+        message = data.detail;
+      } else if (Array.isArray(data.detail)) {
+        message = data.detail.map((item) => item.msg).join("；");
+      }
+    } catch (error) {
+      /* 忽略非 JSON 错误体 */
+    }
+    throw new Error(message);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+async function copyText(text, successMessage) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (error) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    document.body.removeChild(area);
+  }
+  toast(successMessage);
+}
+
+/* ------------------------------------------------------------------ 初始化数据 */
+
+async function loadHealth() {
+  const pill = $("#apiPill");
+  const text = $("#apiPillText");
+  try {
+    const health = await api("/api/health");
+    state.health = health;
+    if (health.api_configured) {
+      pill.classList.add("ok");
+      text.textContent = "API 已就绪";
+      pill.title = `接入地址：${health.base_url}`;
+    } else {
+      pill.classList.add("warn");
+      text.textContent = "API 未配置";
+      pill.title = "请在后端 .env 中配置 ARK_API_KEY 后重启服务";
+    }
+  } catch (error) {
+    pill.classList.add("warn");
+    text.textContent = "服务不可用";
+  }
+}
+
+async function loadMeta() {
+  try {
+    const meta = await api("/api/meta");
+    state.meta = meta;
+  } catch (error) {
+    state.meta = FALLBACK_META;
+  }
+  fillSelect($("#domainSelect"), state.meta.domains, "sap");
+  fillSelect($("#audienceSelect"), state.meta.audiences, "keyuser");
+  fillSelect($("#languageSelect"), state.meta.languages, "zh");
+  applyDomain();
+}
+
+function currentDomain() {
+  const domains = state.meta.domains || [];
+  return domains.find((item) => item.value === $("#domainSelect").value) || domains[0] || null;
+}
+
+function applyDomain() {
+  const domain = currentDomain();
+  if (!domain) return;
+  fillSelect($("#topicSelect"), domain.topics, domain.default_topic);
+  $("#titleInput").placeholder = domain.title_hint || "例如：产品标准操作流程讲解";
+  $("#promptInput").placeholder = domain.prompt_hint || "例如：讲清产品的操作步骤、关键参数和注意事项。";
+  renderPresets(domain.presets);
+}
+
+function renderPresets(presets) {
+  $("#presetRow").innerHTML = (presets || [])
+    .map(
+      (preset) =>
+        `<button type="button" class="chip" data-preset="${escAttr(preset.text)}">${esc(preset.label)}</button>`
+    )
+    .join("");
+}
+
+function bindDomain() {
+  $("#domainSelect").addEventListener("change", applyDomain);
+}
+
+function domainLabel(job) {
+  return labelOf(state.meta.domains, job.domain);
+}
+
+function topicLabel(job) {
+  const domain = (state.meta.domains || []).find((item) => item.value === job.domain);
+  return labelOf(domain ? domain.topics : [], job.topic);
+}
+
+function fillSelect(select, options, preferred) {
+  select.innerHTML = (options || [])
+    .map((item) => `<option value="${escAttr(item.value)}">${esc(item.label)}</option>`)
+    .join("");
+  if (preferred && (options || []).some((item) => item.value === preferred)) {
+    select.value = preferred;
+  }
+}
+
+async function loadJobs() {
+  try {
+    state.jobs = await api("/api/jobs?limit=40");
+    renderJobs();
+  } catch (error) {
+    $("#jobList").innerHTML = `<div class="job-list-empty">任务列表加载失败</div>`;
+  }
+}
+
+/* ------------------------------------------------------------------ 表单 */
+
+function bindForm() {
+  $("#durationGroup").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-value]");
+    if (!button) return;
+    state.duration = Number(button.dataset.value);
+    $("#durationGroup")
+      .querySelectorAll("button")
+      .forEach((item) => item.classList.toggle("active", item === button));
+  });
+
+  $("#presetRow").addEventListener("click", (event) => {
+    const chip = event.target.closest(".chip[data-preset]");
+    if (!chip) return;
+    $("#promptInput").value = chip.dataset.preset || "";
+    $("#promptInput").focus();
+  });
+
+  $("#jobForm").addEventListener("submit", handleSubmit);
+}
+
+async function handleSubmit(event) {
+  event.preventDefault();
+  if (state.submitting) return;
+  const title = $("#titleInput").value.trim();
+  if (!title) {
+    toast("请填写视频标题", "error");
+    $("#titleInput").focus();
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append("title", title);
+  formData.append("prompt", $("#promptInput").value.trim());
+  formData.append("domain", $("#domainSelect").value);
+  formData.append("topic", $("#topicSelect").value);
+  formData.append("audience", $("#audienceSelect").value);
+  formData.append("duration", String(state.duration));
+  formData.append("language", $("#languageSelect").value);
+  if (state.selectedFile) formData.append("material", state.selectedFile);
+
+  state.submitting = true;
+  setSubmitting(true);
+  try {
+    const job = await api("/api/jobs", { method: "POST", body: formData });
+    toast("任务已创建，正在生成讲解视频");
+    $("#titleInput").value = "";
+    $("#promptInput").value = "";
+    clearFile();
+    await loadJobs();
+    await openJob(job.id, true);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    state.submitting = false;
+    setSubmitting(false);
+  }
+}
+
+function setSubmitting(busy) {
+  const button = $("#submitBtn");
+  button.disabled = busy;
+  $(".btn-label", button).textContent = busy ? "正在提交…" : "开始制作视频";
+  $(".spinner", button).classList.toggle("hidden", !busy);
+}
+
+/* ------------------------------------------------------------------ 上传 */
+
+function bindDropzone() {
+  const dropzone = $("#dropzone");
+  const input = $("#fileInput");
+
+  dropzone.addEventListener("click", (event) => {
+    if (event.target.closest("#clearFile")) return;
+    input.click();
+  });
+
+  dropzone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      input.click();
+    }
+  });
+
+  input.addEventListener("change", () => {
+    if (input.files && input.files[0]) selectFile(input.files[0]);
+  });
+
+  ["dragenter", "dragover"].forEach((name) => {
+    dropzone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+  });
+
+  ["dragleave", "drop"].forEach((name) => {
+    dropzone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropzone.classList.remove("dragover");
+    });
+  });
+
+  dropzone.addEventListener("drop", (event) => {
+    const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+    if (file) selectFile(file);
+  });
+
+  $("#clearFile").addEventListener("click", (event) => {
+    event.stopPropagation();
+    clearFile();
+  });
+}
+
+function selectFile(file) {
+  const suffix = (file.name.split(".").pop() || "").toLowerCase();
+  if (!["pdf", "doc", "docx", "txt"].includes(suffix)) {
+    toast("材料仅支持 PDF、Word（.doc/.docx）或 TXT", "error");
+    return;
+  }
+  if (file.size > 100 * 1024 * 1024) {
+    toast("材料文件不能超过 100 MB", "error");
+    return;
+  }
+  state.selectedFile = file;
+  $("#dzEmpty").classList.add("hidden");
+  $("#dzFile").classList.remove("hidden");
+  $("#fileName").textContent = file.name;
+  $("#fileSize").textContent = fmtBytes(file.size);
+  const badge = $("#fileBadge");
+  badge.textContent = suffix.toUpperCase();
+  badge.className = `file-badge ${suffix}`;
+}
+
+function clearFile() {
+  state.selectedFile = null;
+  $("#fileInput").value = "";
+  $("#dzEmpty").classList.remove("hidden");
+  $("#dzFile").classList.add("hidden");
+}
+
+/* ------------------------------------------------------------------ 任务列表 */
+
+function bindJobList() {
+  $("#jobList").addEventListener("click", (event) => {
+    const item = event.target.closest(".job-item");
+    if (item) openJob(item.dataset.id, true);
+  });
+  $("#refreshJobs").addEventListener("click", loadJobs);
+}
+
+function renderJobs() {
+  const list = $("#jobList");
+  if (!state.jobs.length) {
+    list.innerHTML = `<div class="job-list-empty">暂无任务，先创建一条讲解视频吧</div>`;
+    return;
+  }
+  list.innerHTML = state.jobs
+    .map((job) => {
+      const active = state.currentJob && state.currentJob.id === job.id ? " active" : "";
+      const meta = [domainLabel(job), topicLabel(job), fmtDateTime(job.created_at)]
+        .filter(Boolean)
+        .map(esc)
+        .join(" · ");
+      return `<button class="job-item${active}" data-id="${escAttr(job.id)}" type="button">
+        <span class="job-dot ${escAttr(job.status)}"></span>
+        <span class="job-item-main">
+          <span class="job-item-title">${esc(job.title)}</span>
+          <span class="job-item-meta">${meta}</span>
+        </span>
+        <span class="job-item-stage">${esc(statusText(job))}</span>
+      </button>`;
+    })
+    .join("");
+}
+
+/* ------------------------------------------------------------------ 任务详情 */
+
+async function openJob(id, push = false) {
+  closeStream();
+  state.cancelling = false;
+  state.events.clear();
+  state.lastRev = 0;
+  state.replyFiles = [];
+  renderReplyFiles();
+  try {
+    const job = await api(`/api/jobs/${encodeURIComponent(id)}`);
+    state.currentJob = job;
+    (job.events || []).forEach((event) => {
+      state.events.set(event.event_id, event);
+      state.lastRev = Math.max(state.lastRev, Number(event.rev) || 0);
+    });
+    renderAll();
+    highlightActiveJob();
+    if (push) history.replaceState(null, "", `#job=${id}`);
+    connectStream(id);
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderAll() {
+  const job = state.currentJob;
+  if (!job) return;
+  $("#emptyState").classList.add("hidden");
+  $("#jobView").classList.remove("hidden");
+  renderHeader(job);
+  renderStepper(job);
+  renderTimeline();
+  renderResult(job);
+  renderReply(job);
+  renderLive(job);
+  highlightActiveJob();
+}
+
+function renderHeader(job) {
+  const badge = $("#statusBadge");
+  const waiting = job.status === "running" && job.waiting;
+  badge.className = `status-badge ${job.status}${waiting ? " waiting" : ""}`;
+  badge.textContent = statusText(job);
+  $("#jobTitle").textContent = job.title;
+  $("#jobTime").textContent = `创建于 ${fmtDateTime(job.created_at)}`;
+
+  const cancellable = job.status === "queued" || job.status === "running";
+  const cancelButton = $("#cancelJob");
+  cancelButton.classList.toggle("hidden", !cancellable);
+  cancelButton.disabled = state.cancelling;
+  cancelButton.textContent = state.cancelling ? "取消中…" : "取消任务";
+
+  const chips = [
+    domainLabel(job),
+    topicLabel(job),
+    labelOf(state.meta.audiences, job.audience),
+    `${job.duration} 秒`,
+    labelOf(state.meta.languages, job.language),
+  ];
+  if (job.material_name) chips.push(`材料：${job.material_name}`);
+  $("#jobChips").innerHTML = chips
+    .filter(Boolean)
+    .map((text) => `<span class="meta-chip">${esc(text)}</span>`)
+    .join("");
+
+  $("#sessionId").textContent = job.session_id || "创建中…";
+  $("#copySession").disabled = !job.session_id;
+}
+
+function renderStepper(job) {
+  const index = STAGES.findIndex((stage) => stage.key === job.stage);
+  let activeIndex = index;
+  let failedIndex = -1;
+
+  if (job.status === "completed") {
+    activeIndex = STAGES.length;
+  } else if (job.status === "failed") {
+    failedIndex = index >= 0 ? index : 0;
+    activeIndex = -1;
+  } else if (job.status === "cancelled") {
+    activeIndex = -1;
+  } else if (job.status === "queued") {
+    activeIndex = -1;
+  } else if (index < 0) {
+    activeIndex = 0;
+  }
+
+  $("#stepper").innerHTML = STAGES.map((stage, i) => {
+    const classes = ["step"];
+    const done = job.status === "completed"
+      || (failedIndex >= 0 ? i < failedIndex : i < activeIndex)
+      || (job.status === "cancelled" && index >= 0 && i < index);
+    if (done) {
+      classes.push("done");
+    }
+    if (failedIndex >= 0 && i === failedIndex) {
+      classes.push("error");
+    } else if (activeIndex >= 0 && i === activeIndex) {
+      classes.push("active");
+    } else if (job.status === "cancelled" && i === index) {
+      classes.push("cancelled");
+    }
+    return `<li class="${classes.join(" ")}">${i > 0 ? '<i class="step-arrow"></i>' : ""}${esc(stage.label)}</li>`;
+  }).join("");
+}
+
+function renderTimeline() {
+  const container = $("#timeline");
+  const events = [...state.events.values()].sort((a, b) => (a.seq || 0) - (b.seq || 0));
+  if (!events.length) {
+    const job = state.currentJob;
+    const hint = job && job.status === "failed"
+      ? "任务失败，暂无进度消息"
+      : "等待接收制作进度…";
+    container.innerHTML = `<div class="timeline-empty">${hint}</div>`;
+    return;
+  }
+
+  const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 90;
+  container.innerHTML = events.map(eventHtml).join("");
+  if (nearBottom) container.scrollTop = container.scrollHeight;
+}
+
+function eventHtml(event) {
+  const kind = event.kind || "system";
+  const meta = EVENT_META[kind] || { icon: "·", label: kind };
+  const time = fmtClock(event.created_at || event.updated_at);
+  const body = kind === "tool" || kind === "tool_result"
+    ? `<div class="tool-pill">${esc(event.text || meta.label)}</div>`
+    : `<div class="tl-text">${linkify(event.text)}</div>`;
+  return `<div class="tl-item kind-${esc(kind)}">
+    <div class="tl-icon">${esc(meta.icon)}</div>
+    <div class="tl-body">
+      <div class="tl-meta"><span class="tag">${esc(meta.label)}</span><span>${esc(time)}</span></div>
+      ${body}
+    </div>
+  </div>`;
+}
+
+function renderResult(job) {
+  const body = $("#resultBody");
+  const meta = $("#resultMeta");
+
+  if (job.status === "cancelled") {
+    meta.textContent = "";
+    body.innerHTML = `<div class="result-cancelled">
+      <strong>任务已取消</strong>
+      本次生成已停止，可在左侧重新创建讲解视频。
+    </div>`;
+    return;
+  }
+
+  if (job.status === "failed") {
+    meta.textContent = "";
+    body.innerHTML = `<div class="result-error">
+      <strong>制作失败</strong>
+      ${esc(job.error || job.stage_detail || "未知错误，请查看制作进度")}
+    </div>`;
+    return;
+  }
+
+  if (job.status === "completed") {
+    meta.textContent = "MP4";
+    if (job.video_name) {
+      const source = `/media/${encodeURIComponent(job.id)}/${encodeURIComponent(job.video_name)}`;
+      body.innerHTML = `<div class="video-shell">
+          <video controls preload="metadata" src="${source}"></video>
+          <button class="shell-exit" type="button">退出全屏</button>
+        </div>
+        <div class="result-actions">
+          <a class="primary-btn small" href="${source}?download=1">下载成片</a>
+          <button class="secondary-btn" id="fsVideo" type="button">全屏播放</button>
+          ${job.video_url ? `<button class="secondary-btn" id="copyVideoLink" type="button">复制原始链接</button>` : ""}
+        </div>
+        <p class="result-hint">成片下载链接的签名有效期为 30 天，建议取得后尽快转存。</p>`;
+      const shell = body.querySelector(".video-shell");
+      $("#fsVideo").addEventListener("click", () => toggleVideoFullscreen(shell));
+      shell.querySelector(".shell-exit").addEventListener("click", () => exitVideoFullscreen(shell));
+      const copyButton = $("#copyVideoLink");
+      if (copyButton) {
+        copyButton.addEventListener("click", () => copyText(job.video_url, "原始链接已复制"));
+      }
+    } else if (job.video_url) {
+      body.innerHTML = `<div class="external-card">
+        <strong>成片已生成</strong>
+        <p>本地转存未完成，可直接通过原始链接下载并转存。</p>
+        <a class="primary-btn small" href="${escAttr(job.video_url)}" target="_blank" rel="noopener">打开成片链接</a>
+      </div>`;
+    } else {
+      body.innerHTML = `<div class="result-error"><strong>未取得成片</strong>请查看制作进度中的消息记录。</div>`;
+    }
+    return;
+  }
+
+  const downloading = job.stage === "downloading";
+  const waiting = job.waiting;
+  meta.textContent = waiting ? "等待中" : "生成中";
+  body.innerHTML = `<div class="result-placeholder">
+    <div class="render-orb"><span></span></div>
+    <strong>${downloading ? "正在下载成片" : waiting ? "仍在制作中，请耐心等待" : "正在生成成片"}</strong>
+    <p>${esc(job.stage_detail || "已提交制作，等待 Agent 返回画面与配音。")}</p>
+    <div class="elapsed">已用时 <b id="elapsedText">--:--</b></div>
+  </div>`;
+  tickElapsed();
+}
+
+function toggleVideoFullscreen(shell) {
+  if (shell.classList.contains("is-fullscreen")) {
+    exitVideoFullscreen(shell);
+    return;
+  }
+  shell.classList.add("is-fullscreen");
+  document.body.classList.add("video-fs-open");
+}
+
+function exitVideoFullscreen(shell) {
+  shell.classList.remove("is-fullscreen");
+  document.body.classList.remove("video-fs-open");
+}
+
+function renderReply(job) {
+  const visible = Boolean(job.session_id) && job.status === "running";
+  $("#replyCard").classList.toggle("hidden", !visible);
+}
+
+function renderLive(job) {
+  const indicator = $("#liveIndicator");
+  const live = job.status === "running";
+  indicator.classList.toggle("off", !live);
+  indicator.innerHTML = `<span class="pulse"></span>${live ? "实时" : "已结束"}`;
+}
+
+function tickElapsed() {
+  const node = $("#elapsedText");
+  if (!node || !state.currentJob) return;
+  if (state.currentJob.status === "completed" || state.currentJob.status === "failed" || state.currentJob.status === "cancelled") return;
+  node.textContent = fmtElapsed(state.currentJob.created_at);
+}
+
+function highlightActiveJob() {
+  document.querySelectorAll(".job-item").forEach((item) => {
+    item.classList.toggle(
+      "active",
+      Boolean(state.currentJob) && item.dataset.id === state.currentJob.id
+    );
+  });
+}
+
+function bindCopySession() {
+  $("#copySession").addEventListener("click", () => {
+    if (state.currentJob && state.currentJob.session_id) {
+      copyText(state.currentJob.session_id, "会话 ID 已复制");
+    }
+  });
+}
+
+function bindCancel() {
+  $("#cancelJob").addEventListener("click", async () => {
+    const job = state.currentJob;
+    if (!job || (job.status !== "queued" && job.status !== "running")) return;
+    if (!window.confirm("确定取消该任务吗？取消后将停止生成且无法恢复。")) return;
+    state.cancelling = true;
+    renderHeader(job);
+    try {
+      const updated = await api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, {
+        method: "POST",
+      });
+      applyJob(updated);
+      await loadJobs();
+      toast("任务已取消");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      state.cancelling = false;
+      if (state.currentJob) renderHeader(state.currentJob);
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ SSE */
+
+function connectStream(id) {
+  closeStream();
+  const source = new EventSource(`/api/jobs/${encodeURIComponent(id)}/stream?after=${state.lastRev}`);
+  state.es = source;
+
+  source.addEventListener("job", (event) => {
+    applyJob(JSON.parse(event.data));
+  });
+
+  source.addEventListener("event", (event) => {
+    const payload = JSON.parse(event.data);
+    if (!payload || !payload.event_id) return;
+    state.events.set(payload.event_id, payload);
+    state.lastRev = Math.max(state.lastRev, Number(payload.rev) || 0);
+    renderTimeline();
+  });
+
+  source.addEventListener("done", (event) => {
+    applyJob(JSON.parse(event.data));
+    closeStream();
+    loadJobs();
+  });
+
+  source.onerror = () => {
+    if (state.currentJob && state.currentJob.status === "running") {
+      scheduleSnapshot(id);
+    }
+  };
+}
+
+function applyJob(job) {
+  if (!job || !state.currentJob || job.id !== state.currentJob.id) return;
+  state.currentJob = { ...state.currentJob, ...job };
+  renderAll();
+}
+
+function scheduleSnapshot(id) {
+  if (state.snapshotTimer) return;
+  state.snapshotTimer = setTimeout(async () => {
+    state.snapshotTimer = null;
+    if (!state.currentJob || state.currentJob.id !== id) return;
+    try {
+      const job = await api(`/api/jobs/${encodeURIComponent(id)}`);
+      applyJob(job);
+    } catch (error) {
+      /* EventSource 会继续自动重连 */
+    }
+  }, 3000);
+}
+
+function closeStream() {
+  if (state.es) {
+    state.es.close();
+    state.es = null;
+  }
+  if (state.snapshotTimer) {
+    clearTimeout(state.snapshotTimer);
+    state.snapshotTimer = null;
+  }
+}
+
+/* ------------------------------------------------------------------ 补充说明 */
+
+const REPLY_MAX_FILES = 5;
+
+function renderReplyFiles() {
+  const list = $("#replyFiles");
+  if (!state.replyFiles.length) {
+    list.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+  list.classList.remove("hidden");
+  list.innerHTML = state.replyFiles
+    .map(
+      (file, index) => `
+      <span class="reply-file">
+        <span class="reply-file-name" title="${escAttr(file.name)}">${esc(file.name)}</span>
+        <span class="reply-file-size">${fmtBytes(file.size)}</span>
+        <button type="button" class="reply-file-remove" data-index="${index}" aria-label="移除附件">×</button>
+      </span>`
+    )
+    .join("");
+}
+
+function bindReply() {
+  $("#replyFileInput").addEventListener("change", (event) => {
+    const incoming = Array.from(event.target.files || []);
+    for (const file of incoming) {
+      if (state.replyFiles.length >= REPLY_MAX_FILES) {
+        toast(`最多附加 ${REPLY_MAX_FILES} 份材料`, "error");
+        break;
+      }
+      const duplicated = state.replyFiles.some(
+        (item) => item.name === file.name && item.size === file.size
+      );
+      if (duplicated) continue;
+      state.replyFiles.push(file);
+    }
+    event.target.value = "";
+    renderReplyFiles();
+  });
+
+  $("#replyFiles").addEventListener("click", (event) => {
+    const button = event.target.closest(".reply-file-remove");
+    if (!button) return;
+    state.replyFiles.splice(Number(button.dataset.index), 1);
+    renderReplyFiles();
+  });
+
+  $("#replyBtn").addEventListener("click", async () => {
+    if (!state.currentJob) return;
+    const text = $("#replyInput").value.trim();
+    if (!text && !state.replyFiles.length) {
+      toast("请输入补充内容或上传材料", "error");
+      return;
+    }
+    const formData = new FormData();
+    formData.append("text", text);
+    state.replyFiles.forEach((file) => formData.append("materials", file));
+    const button = $("#replyBtn");
+    button.disabled = true;
+    button.textContent = "提交中…";
+    try {
+      const job = await api(`/api/jobs/${encodeURIComponent(state.currentJob.id)}/reply`, {
+        method: "POST",
+        body: formData,
+      });
+      applyJob(job);
+      $("#replyInput").value = "";
+      state.replyFiles = [];
+      renderReplyFiles();
+      toast("补充说明已提交，继续制作");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      button.disabled = false;
+      button.textContent = "提交补充说明";
+    }
+  });
+}
