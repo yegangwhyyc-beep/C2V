@@ -162,6 +162,7 @@ async function init() {
   bindJobList();
   bindCopySession();
   bindCancel();
+  bindLogout();
   await Promise.allSettled([loadHealth(), loadMeta()]);
   await loadJobs();
   const jobId = jobIdFromHash();
@@ -267,6 +268,10 @@ function toast(message, type = "") {
 
 async function api(path, options = {}) {
   const response = await fetch(path, options);
+  if (response.status === 401) {
+    window.location.href = "/login";
+    throw new Error("登录已过期，请重新登录");
+  }
   if (!response.ok) {
     let message = `请求失败（HTTP ${response.status}）`;
     try {
@@ -300,6 +305,18 @@ async function copyText(text, successMessage) {
     document.body.removeChild(area);
   }
   toast(successMessage);
+}
+
+function bindLogout() {
+  const button = $("#logoutBtn");
+  if (!button) return;
+  button.addEventListener("click", async () => {
+    try {
+      await fetch("/api/logout", { method: "POST" });
+    } finally {
+      window.location.href = "/login";
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ 初始化数据 */

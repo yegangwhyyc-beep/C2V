@@ -58,9 +58,20 @@ jobs:
 
       # 把方舟 API Key 从 GitHub Secret 写入集群 Secret（运行时注入，避免打进镜像）
       - name: Upsert app secret
+        env:
+          AUTH_USERNAME: ${{ secrets.AUTH_USERNAME }}
+          AUTH_PASSWORD: ${{ secrets.AUTH_PASSWORD }}
+          AUTH_SECRET: ${{ secrets.AUTH_SECRET }}
         run: |
+          # 公网 IP 直连，缺少登录口令会变成裸奔，这里强制校验
+          : "${AUTH_PASSWORD:?请先在仓库 Secrets 配置 AUTH_PASSWORD}"
+          : "${AUTH_SECRET:?请先在仓库 Secrets 配置 AUTH_SECRET}"
+          AUTH_USERNAME="${AUTH_USERNAME:-admin}"
           kubectl create secret generic c2v-secret \
             --from-literal=ark-api-key="${{ secrets.ARK_API_KEY }}" \
+            --from-literal=auth-username="$AUTH_USERNAME" \
+            --from-literal=auth-password="$AUTH_PASSWORD" \
+            --from-literal=auth-secret="$AUTH_SECRET" \
             --dry-run=client -o yaml | kubectl apply -f -
 
       # 创建镜像拉取凭证（VKE 节点从私有 CR 拉镜像用，避免 pull access denied）

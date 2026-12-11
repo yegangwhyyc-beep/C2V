@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>登录 · 产品知识视频工坊</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a6ed1'/%3E%3Ctext x='32' y='44' font-size='34' font-family='Arial' font-weight='bold' text-anchor='middle' fill='white'%3EP%3C/text%3E%3C/svg%3E" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #0b1f33;
+      background:
+        radial-gradient(900px 420px at 78% -10%, rgba(80, 160, 255, 0.24), transparent 70%),
+        linear-gradient(120deg, #061726 0%, #0a2942 58%, #0a3a63 100%);
+    }
+    .card {
+      width: 100%;
+      max-width: 380px;
+      padding: 34px 32px 30px;
+      border-radius: 18px;
+      background: #fff;
+      box-shadow: 0 26px 70px rgba(3, 18, 32, 0.45);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; }
+    .brand-mark {
+      width: 44px; height: 44px; border-radius: 12px;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: 22px; color: #fff;
+      background: linear-gradient(135deg, #0a6ed1, #0aa0ff);
+    }
+    .brand-title { font-size: 17px; font-weight: 700; }
+    .brand-sub { font-size: 12px; color: #6b7c8f; margin-top: 2px; }
+    h1 { font-size: 20px; margin: 0 0 6px; }
+    .hint { font-size: 13px; color: #6b7c8f; margin: 0 0 22px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 7px; }
+    input {
+      width: 100%;
+      height: 42px;
+      padding: 0 13px;
+      margin-bottom: 16px;
+      font-size: 14px;
+      border: 1px solid #d3dbe4;
+      border-radius: 10px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    input:focus { border-color: #0a6ed1; box-shadow: 0 0 0 3px rgba(10, 110, 209, 0.14); }
+    button {
+      width: 100%;
+      height: 44px;
+      border: 0;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #fff;
+      cursor: pointer;
+      background: linear-gradient(135deg, #0a6ed1, #0a8fe8);
+      transition: filter 0.15s;
+    }
+    button:hover { filter: brightness(1.06); }
+    button:disabled { opacity: 0.6; cursor: default; }
+    .error {
+      min-height: 18px;
+      margin: 14px 0 0;
+      font-size: 13px;
+      color: #d64545;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <div class="brand-mark">P</div>
+      <div>
+        <div class="brand-title">产品知识视频工坊</div>
+        <div class="brand-sub">Managed Agents · 知识视频场景</div>
+      </div>
+    </div>
+    <h1>登录</h1>
+    <p class="hint">请使用管理员分配的账号访问。</p>
+    <form id="loginForm" novalidate>
+      <label for="username">用户名</label>
+      <input id="username" name="username" autocomplete="username" required autofocus />
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required />
+      <button id="submitBtn" type="submit">登录</button>
+      <p class="error" id="errorText"></p>
+    </form>
+  </main>
+
+  <script>
+    const form = document.getElementById("loginForm");
+    const errorText = document.getElementById("errorText");
+    const submitBtn = document.getElementById("submitBtn");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorText.textContent = "";
+      const username = document.getElementById("username").value.trim();
+      const password = document.getElementById("password").value;
+      if (!username || !password) {
+        errorText.textContent = "请输入用户名和密码";
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = "登录中…";
+      try {
+        const body = new FormData();
+        body.append("username", username);
+        body.append("password", password);
+        const response = await fetch("/api/login", { method: "POST", body });
+        if (!response.ok) {
+          let message = `登录失败（HTTP ${response.status}）`;
+          try {
+            const data = await response.json();
+            if (typeof data.detail === "string") message = data.detail;
+          } catch (error) { /* 非 JSON 错误体 */ }
+          throw new Error(message);
+        }
+        window.location.href = "/";
+      } catch (error) {
+        errorText.textContent = error.message || "登录失败，请重试";
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "登录";
+      }
+    });
+  </script>
+</body>
+</html>

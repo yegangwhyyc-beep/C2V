@@ -9,10 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 
-from . import config, jobs, prompts, store
+from . import auth, config, jobs, prompts, store
 from .ark import ArkClient, ArkError
 
 logging.basicConfig(
@@ -44,6 +49,30 @@ class _NoCacheStaticFiles(StaticFiles):
 
 app = FastAPI(title="产品知识视频工坊", lifespan=lifespan)
 app.mount("/static", _NoCacheStaticFiles(directory=str(config.WEB_DIR)), name="static")
+
+# 无需登录即可访问的路径：登录页/登录接口/健康检查（供 K8s 探针）/静态资源。
+PUBLIC_PATHS = {"/login", "/api/login", "/api/logout", "/api/health"}
+
+if config.AUTH_ENABLED and not config._AUTH_SECRET_CONFIGURED:
+    logger.warning(
+        "未配置 AUTH_SECRET，已随机生成；进程重启后所有登录态会失效，生产环境请显式设置"
+    )
+if not config.AUTH_ENABLED:
+    logger.warning("未配置 AUTH_PASSWORD，登录认证已关闭；部署到公网前请务必设置")
+
+
+@app.middleware("http")
+async def auth_guard(request: Request, call_next: Any) -> Any:
+    path = request.url.path
+    if not config.AUTH_ENABLED or path in PUBLIC_PATHS or path.startswith("/static/"):
+        return await call_next(request)
+    if auth.verify_session(request.cookies.get(config.AUTH_COOKIE_NAME)):
+        return await call_next(request)
+    if path.startswith("/api/"):
+        return JSONResponse(
+            {"detail": "未登录或登录已过期，请重新登录"}, status_code=401
+        )
+    return RedirectResponse(url="/login", status_code=303)
 
 
 MAX_REPLY_FILES = 5
@@ -81,6 +110,40 @@ async def _save_material(material: UploadFile) -> tuple[str, str, str]:
         dest.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="材料文件为空")
     return material.filename or dest.name, kind, str(dest)
+
+
+@app.get("/login")
+async def login_page() -> FileResponse:
+    return FileResponse(
+        config.WEB_DIR / "login.html",
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
+@app.post("/api/login")
+async def login(username: str = Form(...), password: str = Form(...)) -> JSONResponse:
+    if not config.AUTH_ENABLED:
+        return JSONResponse({"ok": True})
+    if not auth.check_credentials(username.strip(), password):
+        raise HTTPException(status_code=400, detail="用户名或密码不正确")
+    response = JSONResponse({"ok": True})
+    response.set_cookie(
+        config.AUTH_COOKIE_NAME,
+        auth.create_session(config.AUTH_USERNAME),
+        max_age=config.AUTH_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=config.AUTH_COOKIE_SECURE,
+        path="/",
+    )
+    return response
+
+
+@app.post("/api/logout")
+async def logout() -> JSONResponse:
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(config.AUTH_COOKIE_NAME, path="/")
+    return response
 
 
 @app.get("/")

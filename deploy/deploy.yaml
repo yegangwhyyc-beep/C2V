@@ -41,6 +41,24 @@ spec:
                   key: ark-api-key
             - name: ARK_BASE_URL
               value: "https://ark.cn-beijing.volces.com/api/v3"
+            - name: AUTH_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: c2v-secret
+                  key: auth-username
+                  optional: true
+            - name: AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: c2v-secret
+                  key: auth-password
+                  optional: true
+            - name: AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: c2v-secret
+                  key: auth-secret
+                  optional: true
             - name: DATA_DIR
               value: "/app/data"
             - name: WATCH_TIMEOUT
