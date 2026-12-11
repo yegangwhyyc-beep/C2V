@@ -1,0 +1,72 @@
+name: Build & Deploy to Volcengine VKE
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:        # 支持手动触发
+
+env:
+  # 火山引擎镜像仓库地址（与参考项目 ACP_PY_TEST 保持一致）
+  REGISTRY: gangsanboxcr-cn-beijing.cr.volces.com
+  # 镜像仓库命名空间（在火山引擎 CR 控制台创建）
+  NAMESPACE: gang-cr
+  # K8s 部署目标命名空间
+  VKE_NAMESPACE: default
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # 用 git 提交短哈希作为镜像 tag，保证每次构建可追溯、可回滚
+      - name: Set image tag
+        id: meta
+        run: |
+          echo "app=${REGISTRY}/${NAMESPACE}/c2v:${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # 登录火山引擎镜像仓库（--password-stdin 避免密码出现在命令行/日志）
+      - name: Login to Volcengine CR
+        run: |
+          echo "${{ secrets.VOLC_CR_PASSWORD }}" | \
+            docker login "$REGISTRY" -u "${{ secrets.VOLC_CR_USERNAME }}" --password-stdin
+
+      # 构建并推送应用镜像（单容器：FastAPI 同时托管 API 与静态前端）
+      - name: Build & push app
+        run: |
+          docker build -f Dockerfile -t "${{ steps.meta.outputs.app }}" .
+          docker push "${{ steps.meta.outputs.app }}"
+
+      # 配置 kubectl 连接 VKE 集群（kubeconfig 从 Secret 注入，不落盘仓库）
+      - name: Configure kubectl
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.VKE_KUBECONFIG }}" > ~/.kube/config
+
+      # 把方舟 API Key 从 GitHub Secret 写入集群 Secret（运行时注入，避免打进镜像）
+      - name: Upsert app secret
+        run: |
+          kubectl create secret generic c2v-secret \
+            --from-literal=ark-api-key="${{ secrets.ARK_API_KEY }}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      # 创建镜像拉取凭证（VKE 节点从私有 CR 拉镜像用，避免 pull access denied）
+      - name: Create imagePull secret
+        run: |
+          kubectl create secret docker-registry volc-cr-secret \
+            --docker-server="$REGISTRY" \
+            --docker-username="${{ secrets.VOLC_CR_USERNAME }}" \
+            --docker-password="${{ secrets.VOLC_CR_PASSWORD }}" \
+            --docker-email="not-used@example.com" \
+            -n "$VKE_NAMESPACE" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      # 用 envsubst 替换 deploy.yaml 中的 ${APP_IMAGE} 占位符后应用，
+      # 再等待 Deployment 滚动就绪（最多 300s）
+      - name: Deploy to VKE
+        run: |
+          APP_IMAGE="${{ steps.meta.outputs.app }}" \
+            envsubst < deploy/deploy.yaml | \
+            kubectl apply -n "$VKE_NAMESPACE" -f -
+          kubectl -n "$VKE_NAMESPACE" rollout status deploy/c2v --timeout=300s

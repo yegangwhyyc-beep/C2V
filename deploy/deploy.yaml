@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: c2v-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+  # 留空则使用集群默认 StorageClass（VKE 安装 csi-ebs 后默认可用）。
+  # 若 PVC 一直 Pending，用 `kubectl get sc` 查出名称后在此显式填写，如 ebs-ssd。
+  # storageClassName: ebs-ssd
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: c2v
+  labels: { app: c2v }
+spec:
+  replicas: 1                 # 硬约束：任务状态在进程内、SQLite 单连接，不可横向扩展
+  strategy:
+    type: Recreate            # 单实例，避免新旧 Pod 同时占用数据卷
+  selector:
+    matchLabels: { app: c2v }
+  template:
+    metadata:
+      labels: { app: c2v }
+    spec:
+      imagePullSecrets:
+        - name: volc-cr-secret   # 拉取私有镜像仓库凭证（docker-registry 类型）
+      containers:
+        - name: c2v
+          image: ${APP_IMAGE}
+          ports: [{ containerPort: 8765 }]
+          env:
+            - name: ARK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: c2v-secret
+                  key: ark-api-key
+            - name: ARK_BASE_URL
+              value: "https://ark.cn-beijing.volces.com/api/v3"
+            - name: DATA_DIR
+              value: "/app/data"
+            - name: WATCH_TIMEOUT
+              value: "3600"
+            - name: POLL_INTERVAL
+              value: "15"
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+          readinessProbe:
+            httpGet: { path: /api/health, port: 8765 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /api/health, port: 8765 }
+            initialDelaySeconds: 20
+            periodSeconds: 20
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: c2v-data
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: c2v
+spec:
+  selector: { app: c2v }
+  ports:
+    - port: 80
+      targetPort: 8765
+  type: LoadBalancer  # IP 直连：火山引擎自动创建 CLB 并分配公网 IP
