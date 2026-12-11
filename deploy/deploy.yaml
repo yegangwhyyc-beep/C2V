@@ -9,7 +9,7 @@ spec:
       storage: 20Gi
   # 留空则使用集群默认 StorageClass（VKE 安装 csi-ebs 后默认可用）。
   # 若 PVC 一直 Pending，用 `kubectl get sc` 查出名称后在此显式填写，如 ebs-ssd。
-  # storageClassName: ebs-ssd
+  storageClassName: ebs-ssd
 
 ---
 apiVersion: apps/v1
