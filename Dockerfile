@@ -8,9 +8,13 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# 1) Python 依赖（requirements.txt 为 >= 约束，构建时取最新兼容版本）
+# 1) Python 依赖（requirements.txt 使用精确版本锁定，构建结果可复现）
+#    走阿里云 PyPI 镜像，避免国内直连 pypi.org 超时/元数据不一致
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir \
+      -i https://mirrors.aliyun.com/pypi/simple/ \
+      --retries 5 --timeout 60 \
+      -r requirements.txt
 
 # 2) 源码与静态前端（web/ 由 FastAPI 直接托管，无 Node 构建步骤）
 COPY server ./server
