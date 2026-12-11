@@ -15,7 +15,7 @@ env:
 
 jobs:
   build-and-deploy:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -43,6 +43,18 @@ jobs:
         run: |
           mkdir -p ~/.kube
           echo "${{ secrets.VKE_KUBECONFIG }}" > ~/.kube/config
+
+      # 连通性排查：确认 runner 能访问集群 API Server（排查公网访问/白名单问题）
+      - name: Check cluster API connectivity
+        run: |
+          SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+          HOSTPORT="${SERVER#https://}"
+          HOSTPORT="${HOSTPORT%%/*}"
+          HOST="${HOSTPORT%%:*}"
+          PORT="${HOSTPORT##*:}"
+          echo "Cluster API endpoint: $HOST:$PORT"
+          nc -vz -w 10 "$HOST" "$PORT"
+          kubectl get --raw='/healthz' --request-timeout=15s && echo "API reachable & authenticated"
 
       # 把方舟 API Key 从 GitHub Secret 写入集群 Secret（运行时注入，避免打进镜像）
       - name: Upsert app secret
