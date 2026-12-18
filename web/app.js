@@ -11,6 +11,7 @@ const STATUS_TEXT = {
 const STAGES = [
   { key: "creating_session", label: "创建会话" },
   { key: "preparing_material", label: "准备材料" },
+  { key: "awaiting_confirm", label: "确认 Prompt" },
   { key: "submitting", label: "提交制作" },
   { key: "generating", label: "视频生成" },
   { key: "downloading", label: "下载成片" },
@@ -112,6 +113,28 @@ const FALLBACK_META = {
       ],
     },
     {
+      value: "mobile",
+      label: "手机功能说明",
+      default_topic: "GENERAL",
+      default_audience: "consumer",
+      title_hint: "例如：AI 消除路人怎么用（拍照新功能）",
+      prompt_hint: "例如：讲清入口在哪、每一步点哪里、效果前后对比和适用机型。",
+      presets: [
+        { label: "AI 消除路人", text: "以手机相册的 AI 消除功能为例，从打开相册选图、进入编辑、选择 AI 消除、圈选路人到生成效果对比，完整演示每一步点击位置与界面反馈。" },
+        { label: "新拍照功能首发", text: "介绍系统更新后新增的拍照功能，讲清入口位置、开启方式、关键选项、拍摄效果对比以及适用机型和系统版本。" },
+        { label: "换机数据迁移", text: "讲清两台手机之间数据迁移的准备、连接方式、选择数据类型和迁移后检查，并提醒迁移中的常见注意事项。" },
+      ],
+      topics: [
+        { value: "GENERAL", label: "手机全场景功能操作" },
+        { value: "CAMERA", label: "拍照与影像新功能" },
+        { value: "AI", label: "AI 智能与助手功能" },
+        { value: "SYSTEM", label: "系统设置与个性化" },
+        { value: "EFFICIENCY", label: "快捷手势与效率操作" },
+        { value: "CONNECT", label: "连接与多设备协同" },
+        { value: "PRIVACY", label: "隐私与安全设置" },
+      ],
+    },
+    {
       value: "other",
       label: "其他通用产品",
       default_topic: "GENERAL",
@@ -129,6 +152,8 @@ const FALLBACK_META = {
     { value: "keyuser", label: "业务关键用户" },
     { value: "consultant", label: "实施顾问" },
     { value: "manager", label: "管理层" },
+    { value: "consumer", label: "普通手机用户 / 新机用户" },
+    { value: "clerk", label: "门店导购与客服人员" },
   ],
   languages: [
     { value: "zh", label: "中文" },
@@ -146,10 +171,15 @@ const state = {
   es: null,
   snapshotTimer: null,
   selectedFile: null,
+  screenshots: [],
   replyFiles: [],
   duration: 90,
   submitting: false,
   cancelling: false,
+  retrying: false,
+  editingPrompt: false,
+  promptDraft: "",
+  confirmingPrompt: false,
 };
 
 document.addEventListener("DOMContentLoaded", init);
@@ -158,9 +188,12 @@ async function init() {
   bindForm();
   bindDomain();
   bindDropzone();
+  bindScreenshots();
   bindReply();
   bindJobList();
   bindCopySession();
+  bindCopyPrompt();
+  bindPromptActions();
   bindCancel();
   bindLogout();
   await Promise.allSettled([loadHealth(), loadMeta()]);
@@ -364,9 +397,15 @@ function applyDomain() {
   const domain = currentDomain();
   if (!domain) return;
   fillSelect($("#topicSelect"), domain.topics, domain.default_topic);
+  if (domain.default_audience) {
+    $("#audienceSelect").value = domain.default_audience;
+  }
   $("#titleInput").placeholder = domain.title_hint || "例如：产品标准操作流程讲解";
   $("#promptInput").placeholder = domain.prompt_hint || "例如：讲清产品的操作步骤、关键参数和注意事项。";
   renderPresets(domain.presets);
+  const isMobile = domain.value === "mobile";
+  $("#screenshotField").classList.toggle("hidden", !isMobile);
+  if (!isMobile && state.screenshots.length) clearScreenshots();
 }
 
 function renderPresets(presets) {
@@ -450,6 +489,12 @@ async function handleSubmit(event) {
   formData.append("duration", String(state.duration));
   formData.append("language", $("#languageSelect").value);
   if (state.selectedFile) formData.append("material", state.selectedFile);
+  if ($("#domainSelect").value === "mobile") {
+    state.screenshots.forEach((item) => {
+      formData.append("screenshots", item.file);
+      formData.append("screenshot_notes", (item.note || "").trim());
+    });
+  }
 
   state.submitting = true;
   setSubmitting(true);
@@ -459,6 +504,7 @@ async function handleSubmit(event) {
     $("#titleInput").value = "";
     $("#promptInput").value = "";
     clearFile();
+    clearScreenshots();
     await loadJobs();
     await openJob(job.id, true);
   } catch (error) {
@@ -550,14 +596,166 @@ function clearFile() {
   $("#dzFile").classList.add("hidden");
 }
 
+/* ------------------------------------------------------------------ 手机功能截图 */
+
+const SCREENSHOT_SUFFIXES = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "ico", "jp2", "sgi", "icns"];
+const VIDEO_SUFFIXES = ["mp4", "avi", "mov"];
+const SCREENSHOT_MAX = 10;
+const SCREENSHOT_MAX_BYTES = 20 * 1024 * 1024;
+const VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+
+function bindScreenshots() {
+  const dropzone = $("#screenshotDropzone");
+  const input = $("#screenshotInput");
+  if (!dropzone || !input) return;
+
+  dropzone.addEventListener("click", () => input.click());
+  dropzone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      input.click();
+    }
+  });
+  input.addEventListener("change", () => {
+    addScreenshots(input.files);
+    input.value = "";
+  });
+  ["dragenter", "dragover"].forEach((name) => {
+    dropzone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+  });
+  ["dragleave", "drop"].forEach((name) => {
+    dropzone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropzone.classList.remove("dragover");
+    });
+  });
+  dropzone.addEventListener("drop", (event) => {
+    addScreenshots(event.dataTransfer && event.dataTransfer.files);
+  });
+  $("#screenshotList").addEventListener("click", (event) => {
+    const button = event.target.closest(".screenshot-remove");
+    if (!button) return;
+    removeScreenshot(Number(button.dataset.index));
+  });
+  $("#screenshotList").addEventListener("input", (event) => {
+    const input = event.target.closest(".screenshot-note");
+    if (!input) return;
+    const item = state.screenshots[Number(input.dataset.index)];
+    if (item) item.note = input.value;
+  });
+}
+
+function addScreenshots(files) {
+  for (const file of Array.from(files || [])) {
+    if (state.screenshots.length >= SCREENSHOT_MAX) {
+      toast(`功能截图/视频最多上传 ${SCREENSHOT_MAX} 个`, "error");
+      break;
+    }
+    const suffix = (file.name.split(".").pop() || "").toLowerCase();
+    const isVideo = VIDEO_SUFFIXES.includes(suffix);
+    if (!SCREENSHOT_SUFFIXES.includes(suffix) && !isVideo) {
+      toast("功能附件仅支持图片（PNG、JPG、WEBP 等）或视频（MP4、AVI、MOV）", "error");
+      continue;
+    }
+    if (isVideo && file.size > VIDEO_MAX_BYTES) {
+      toast("单个功能视频不能超过 200 MB", "error");
+      continue;
+    }
+    if (!isVideo && file.size > SCREENSHOT_MAX_BYTES) {
+      toast("单张功能截图不能超过 20 MB", "error");
+      continue;
+    }
+    const duplicated = state.screenshots.some(
+      (item) => item.file.name === file.name && item.file.size === file.size
+    );
+    if (duplicated) continue;
+    state.screenshots.push({
+      file,
+      url: URL.createObjectURL(file),
+      note: "",
+      kind: isVideo ? "video" : "image",
+    });
+  }
+  renderScreenshots();
+}
+
+function renderScreenshots() {
+  const list = $("#screenshotList");
+  if (!list) return;
+  if (!state.screenshots.length) {
+    list.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+  list.classList.remove("hidden");
+  list.innerHTML = state.screenshots
+    .map(
+      (item, index) => `<div class="screenshot-item">
+        <div class="screenshot-row">
+          <span class="screenshot-index">${index + 1}</span>
+          ${item.kind === "video"
+            ? `<video class="screenshot-thumb" src="${escAttr(item.url)}" muted preload="metadata"></video>`
+            : `<img class="screenshot-thumb" src="${escAttr(item.url)}" alt="截图 ${index + 1}" />`}
+          <span class="screenshot-name" title="${escAttr(item.file.name)}">${esc(item.file.name)}</span>
+          <button type="button" class="screenshot-remove" data-index="${index}" aria-label="移除附件">×</button>
+        </div>
+        <input type="text" class="screenshot-note" data-index="${index}" maxlength="200"
+               placeholder="图片/视频说明（可选）：例如 第2步 点击右上角「更多」打开编辑菜单"
+               value="${escAttr(item.note || "")}" />
+      </div>`
+    )
+    .join("");
+}
+
+function removeScreenshot(index) {
+  const item = state.screenshots[index];
+  if (!item) return;
+  URL.revokeObjectURL(item.url);
+  state.screenshots.splice(index, 1);
+  renderScreenshots();
+}
+
+function clearScreenshots() {
+  state.screenshots.forEach((item) => URL.revokeObjectURL(item.url));
+  state.screenshots = [];
+  const input = $("#screenshotInput");
+  if (input) input.value = "";
+  renderScreenshots();
+}
+
 /* ------------------------------------------------------------------ 任务列表 */
 
 function bindJobList() {
   $("#jobList").addEventListener("click", (event) => {
+    const retryButton = event.target.closest(".job-retry-btn");
+    if (retryButton) {
+      retryJobById(retryButton.dataset.retry);
+      return;
+    }
     const item = event.target.closest(".job-item");
     if (item) openJob(item.dataset.id, true);
   });
   $("#refreshJobs").addEventListener("click", loadJobs);
+}
+
+async function retryJobById(jobId) {
+  if (!jobId || state.retrying) return;
+  state.retrying = true;
+  try {
+    await api(`/api/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: "POST",
+    });
+    toast("任务已重新开始");
+    await loadJobs();
+    await openJob(jobId, true);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    state.retrying = false;
+  }
 }
 
 function renderJobs() {
@@ -573,14 +771,17 @@ function renderJobs() {
         .filter(Boolean)
         .map(esc)
         .join(" · ");
-      return `<button class="job-item${active}" data-id="${escAttr(job.id)}" type="button">
-        <span class="job-dot ${escAttr(job.status)}"></span>
-        <span class="job-item-main">
-          <span class="job-item-title">${esc(job.title)}</span>
-          <span class="job-item-meta">${meta}</span>
-        </span>
-        <span class="job-item-stage">${esc(statusText(job))}</span>
-      </button>`;
+      return `<div class="job-entry${active ? " active" : ""}">
+        <button class="job-item${active}" data-id="${escAttr(job.id)}" type="button">
+          <span class="job-dot ${escAttr(job.status)}"></span>
+          <span class="job-item-main">
+            <span class="job-item-title">${esc(job.title)}</span>
+            <span class="job-item-meta">${meta}</span>
+          </span>
+          <span class="job-item-stage">${esc(statusText(job))}</span>
+        </button>
+        ${job.status === "failed" ? `<button class="job-retry-btn" data-retry="${escAttr(job.id)}" type="button">重试任务</button>` : ""}
+      </div>`;
     })
     .join("");
 }
@@ -619,6 +820,7 @@ function renderAll() {
   renderStepper(job);
   renderTimeline();
   renderResult(job);
+  renderResultPrompt(job);
   renderReply(job);
   renderLive(job);
   highlightActiveJob();
@@ -646,6 +848,12 @@ function renderHeader(job) {
     labelOf(state.meta.languages, job.language),
   ];
   if (job.material_name) chips.push(`材料：${job.material_name}`);
+  if (Array.isArray(job.screenshots) && job.screenshots.length) {
+    const videoCount = job.screenshots.filter((item) => VIDEO_SUFFIXES.includes((item.kind || "").toLowerCase())).length;
+    const imageCount = job.screenshots.length - videoCount;
+    if (imageCount) chips.push(`功能截图：${imageCount} 张`);
+    if (videoCount) chips.push(`功能视频：${videoCount} 个`);
+  }
   $("#jobChips").innerHTML = chips
     .filter(Boolean)
     .map((text) => `<span class="meta-chip">${esc(text)}</span>`)
@@ -743,7 +951,13 @@ function renderResult(job) {
     body.innerHTML = `<div class="result-error">
       <strong>制作失败</strong>
       ${esc(job.error || job.stage_detail || "未知错误，请查看制作进度")}
-    </div>`;
+    </div>
+    <div class="result-actions">
+      <button class="primary-btn small" id="retryJob" type="button">重试任务</button>
+    </div>
+    <p class="result-hint">重试会沿用原任务的标题、要求与已上传的材料重新生成，无需重新上传。</p>`;
+    const retryButton = $("#retryJob");
+    if (retryButton) retryButton.addEventListener("click", () => retryCurrentJob());
     return;
   }
 
@@ -792,6 +1006,118 @@ function renderResult(job) {
   tickElapsed();
 }
 
+function renderResultPrompt(job) {
+  const card = $("#resultPromptCard");
+  const text = $("#resultPrompt");
+  if (!card || !text) return;
+  const input = $("#resultPromptInput");
+  const editBtn = $("#editPrompt");
+  const confirmBtn = $("#confirmPrompt");
+  const prompt = job.full_prompt || "";
+  const awaiting = job.status === "running" && job.stage === "awaiting_confirm";
+  if (!awaiting) {
+    state.editingPrompt = false;
+    state.promptDraft = "";
+  }
+  card.classList.toggle("hidden", !prompt && !awaiting);
+  editBtn.classList.toggle("hidden", !awaiting);
+  confirmBtn.classList.toggle("hidden", !awaiting);
+  editBtn.textContent = state.editingPrompt ? "取消编辑" : "编辑";
+  confirmBtn.disabled = state.confirmingPrompt;
+  confirmBtn.textContent = state.confirmingPrompt ? "正在提交…" : "确认并发起请求";
+  if (state.editingPrompt) {
+    text.classList.add("hidden");
+    input.classList.remove("hidden");
+    if (input.value !== state.promptDraft) input.value = state.promptDraft;
+  } else {
+    input.classList.add("hidden");
+    text.classList.remove("hidden");
+    text.textContent = prompt;
+  }
+}
+
+function bindPromptActions() {
+  const editBtn = $("#editPrompt");
+  const confirmBtn = $("#confirmPrompt");
+  const input = $("#resultPromptInput");
+  if (editBtn) {
+    editBtn.addEventListener("click", () => {
+      const job = state.currentJob;
+      if (!job) return;
+      if (state.editingPrompt) {
+        state.editingPrompt = false;
+        state.promptDraft = "";
+      } else {
+        state.editingPrompt = true;
+        state.promptDraft = job.full_prompt || "";
+      }
+      renderResultPrompt(job);
+    });
+  }
+  if (input) {
+    input.addEventListener("input", () => {
+      state.promptDraft = input.value;
+    });
+  }
+  if (confirmBtn) {
+    confirmBtn.addEventListener("click", confirmPromptAndSubmit);
+  }
+}
+
+async function confirmPromptAndSubmit() {
+  const job = state.currentJob;
+  if (!job || job.status !== "running" || job.stage !== "awaiting_confirm" || state.confirmingPrompt) return;
+  const prompt = (state.editingPrompt ? state.promptDraft : job.full_prompt || "").trim();
+  if (!prompt) {
+    toast("Prompt 内容不能为空", "error");
+    return;
+  }
+  state.confirmingPrompt = true;
+  renderResultPrompt(job);
+  try {
+    const form = new FormData();
+    form.append("prompt", prompt);
+    const updated = await api(`/api/jobs/${encodeURIComponent(job.id)}/confirm`, {
+      method: "POST",
+      body: form,
+    });
+    state.editingPrompt = false;
+    state.promptDraft = "";
+    state.confirmingPrompt = false;
+    applyJob({ ...updated, full_prompt: updated.full_prompt || prompt });
+    toast("已提交制作请求");
+    loadJobs();
+  } catch (error) {
+    state.confirmingPrompt = false;
+    renderResultPrompt(state.currentJob || job);
+    toast(error.message, "error");
+  }
+}
+
+async function retryCurrentJob() {
+  const job = state.currentJob;
+  if (!job || job.status !== "failed" || state.retrying) return;
+  const button = $("#retryJob");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在重试…";
+  }
+  await retryJobById(job.id);
+}
+
+function bindCopyPrompt() {
+  const button = $("#copyPrompt");
+  if (!button) return;
+  button.addEventListener("click", () => {
+    const job = state.currentJob;
+    if (!job) return;
+    const text = state.editingPrompt ? state.promptDraft : job.full_prompt;
+    if (text) {
+      copyText(text, "完整 Prompt 已复制");
+    }
+  });
+}
+
 function toggleVideoFullscreen(shell) {
   if (shell.classList.contains("is-fullscreen")) {
     exitVideoFullscreen(shell);
@@ -807,7 +1133,7 @@ function exitVideoFullscreen(shell) {
 }
 
 function renderReply(job) {
-  const visible = Boolean(job.session_id) && job.status === "running";
+  const visible = Boolean(job.session_id) && job.status === "running" && job.stage !== "awaiting_confirm";
   $("#replyCard").classList.toggle("hidden", !visible);
 }
 
@@ -826,11 +1152,11 @@ function tickElapsed() {
 }
 
 function highlightActiveJob() {
-  document.querySelectorAll(".job-item").forEach((item) => {
-    item.classList.toggle(
-      "active",
-      Boolean(state.currentJob) && item.dataset.id === state.currentJob.id
-    );
+  document.querySelectorAll(".job-entry").forEach((entry) => {
+    const button = $(".job-item", entry);
+    const active = Boolean(state.currentJob) && button && button.dataset.id === state.currentJob.id;
+    entry.classList.toggle("active", active);
+    if (button) button.classList.toggle("active", active);
   });
 }
 

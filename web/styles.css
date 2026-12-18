@@ -413,6 +413,101 @@ textarea {
   color: var(--muted);
 }
 
+/* 功能截图 */
+
+.screenshot-zone {
+  min-height: 76px;
+}
+
+.screenshot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 172px;
+  overflow-y: auto;
+}
+
+.screenshot-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid #dbe5f0;
+  border-radius: 9px;
+  background: #f7fafd;
+}
+
+.screenshot-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+input.screenshot-note {
+  width: 100%;
+  border: 1px solid #dbe5f0;
+  border-radius: 7px;
+  background: #fff;
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+
+input.screenshot-note:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px rgba(10, 110, 209, 0.14);
+}
+
+.screenshot-index {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #0a6ed1;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+video.screenshot-thumb {
+  background: #000;
+  object-fit: cover;
+}
+
+.screenshot-thumb {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #dbe5f0;
+  flex: none;
+}
+
+.screenshot-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.screenshot-remove {
+  border: 0;
+  background: transparent;
+  color: #8ba0b6;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 4px;
+  cursor: pointer;
+}
+
+.screenshot-remove:hover {
+  color: var(--red);
+}
+
 /* 时长分段 */
 
 .segmented {
@@ -595,9 +690,24 @@ textarea {
   overflow-y: auto;
 }
 
+.job-entry {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: all 0.14s ease;
+}
+
+.job-entry:hover {
+  background: #f5f9fe;
+}
+
+.job-entry.active {
+  background: #eef6ff;
+  border-color: #cfe3f9;
+}
+
 .job-item {
   width: 100%;
-  border: 1px solid transparent;
+  border: 0;
   background: transparent;
   border-radius: 10px;
   padding: 10px 10px;
@@ -608,13 +718,21 @@ textarea {
   transition: all 0.14s ease;
 }
 
-.job-item:hover {
-  background: #f5f9fe;
+.job-retry-btn {
+  margin: -4px 10px 8px 28px;
+  border: 1px solid #f0c8c3;
+  background: #fff;
+  color: var(--red);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  transition: all 0.16s ease;
 }
 
-.job-item.active {
-  background: #eef6ff;
-  border-color: #cfe3f9;
+.job-retry-btn:hover {
+  background: #fdf3f2;
+  border-color: #e3a39b;
 }
 
 .job-dot {
@@ -820,9 +938,10 @@ textarea {
 .job-head {
   padding: 22px 24px;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 20px;
+  gap: 16px 20px;
 }
 
 .job-head-main {
@@ -1472,6 +1591,70 @@ body.video-fs-open {
   font-size: 11.5px;
   line-height: 1.65;
   color: var(--muted);
+}
+
+.result-prompt {
+  order: 3;
+  flex: 1 1 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8fafd;
+  overflow: hidden;
+}
+
+.result-prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.result-prompt-edit {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 260px;
+  max-height: 420px;
+  padding: 12px 14px;
+  border: none;
+  outline: none;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink);
+  background: #fff;
+}
+
+.primary-btn.small {
+  margin: 0;
+  padding: 7px 14px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.result-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e6eef7;
+  background: #f2f7fd;
+}
+
+.result-prompt-text {
+  margin: 0;
+  padding: 12px;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--ink-soft);
 }
 
 /* 补充说明 */

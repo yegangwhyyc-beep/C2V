@@ -30,6 +30,7 @@ logger = logging.getLogger("product_video")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     store.init()
+    jobs.backfill_prompts()
     jobs.resume_jobs()
     logger.info("产品知识视频工坊已启动，数据目录：%s", config.DATA_DIR)
     yield
@@ -112,6 +113,43 @@ async def _save_material(material: UploadFile) -> tuple[str, str, str]:
     return material.filename or dest.name, kind, str(dest)
 
 
+async def _save_screenshot(material: UploadFile) -> tuple[str, str, str]:
+    """校验并落盘单张手机功能截图，返回 (文件名, 类型, 路径)。"""
+    suffix = Path(material.filename or "").suffix.lower()
+    is_video = suffix in config.SUPPORTED_VIDEOS
+    kind = config.SUPPORTED_SCREENSHOTS.get(suffix) or config.SUPPORTED_VIDEOS.get(suffix)
+    if not kind:
+        raise HTTPException(
+            status_code=400,
+            detail="功能截图仅支持 PNG、JPG、JPEG、WEBP、GIF、BMP、TIFF、HEIC 图片，功能视频仅支持 MP4、AVI、MOV 格式",
+        )
+    limit = config.MAX_VIDEO_BYTES if is_video else config.MAX_SCREENSHOT_BYTES
+    config.ensure_dirs()
+    dest = config.MATERIAL_DIR / f"{uuid.uuid4().hex}{suffix}"
+    size = 0
+    try:
+        with dest.open("wb") as fh:
+            while True:
+                chunk = await material.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    label = "单个功能视频" if is_video else "单张功能截图"
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"{label}超过 {limit // (1024 * 1024)} MB 限制",
+                    )
+                fh.write(chunk)
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
+    if size == 0:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="功能视频为空" if is_video else "功能截图为空")
+    return material.filename or dest.name, kind, str(dest)
+
+
 @app.get("/login")
 async def login_page() -> FileResponse:
     return FileResponse(
@@ -188,6 +226,8 @@ async def create_job(
     duration: int = Form(90),
     language: str = Form("zh"),
     material: UploadFile | None = File(None),
+    screenshots: list[UploadFile] = File(default=[]),
+    screenshot_notes: list[str] = Form(default=[]),
 ) -> dict[str, Any]:
     if not config.ARK_API_KEY:
         raise HTTPException(
@@ -212,6 +252,20 @@ async def create_job(
     if material is not None and material.filename:
         material_name, material_kind, material_path = await _save_material(material)
 
+    screenshot_files = [item for item in screenshots if item.filename]
+    if len(screenshot_files) > config.MAX_SCREENSHOTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"功能截图最多上传 {config.MAX_SCREENSHOTS} 张",
+        )
+    saved_screenshots: list[dict[str, str]] = []
+    for index, item in enumerate(screenshot_files):
+        name, kind, path = await _save_screenshot(item)
+        note = (screenshot_notes[index] if index < len(screenshot_notes) else "") or ""
+        saved_screenshots.append(
+            {"name": name, "kind": kind, "path": path, "note": note.strip()[:200]}
+        )
+
     job = store.create_job(
         client_job_id=uuid.uuid4().hex,
         title=title,
@@ -224,6 +278,7 @@ async def create_job(
         material_name=material_name,
         material_kind=material_kind,
         material_path=material_path,
+        screenshots=saved_screenshots or None,
     )
     jobs.start_job(job["id"])
     return job
@@ -253,6 +308,45 @@ async def cancel_job(job_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="任务已结束，无需取消")
     updated = await jobs.cancel_job(job_id)
     return updated or job
+
+
+@app.post("/api/jobs/{job_id}/retry")
+async def retry_job(job_id: str) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if job["status"] != "failed":
+        raise HTTPException(status_code=400, detail="仅失败的任务支持重试")
+    if not config.ARK_API_KEY:
+        raise HTTPException(
+            status_code=400,
+            detail="服务端未配置 ARK_API_KEY，请复制 .env.example 为 .env 并填入 API Key 后重启服务",
+        )
+    material_path = job.get("material_path")
+    if material_path and not Path(material_path).is_file():
+        raise HTTPException(status_code=400, detail="原任务材料文件已丢失，无法重试")
+    for item in job.get("screenshots") or []:
+        if not Path(item.get("path") or "").is_file():
+            raise HTTPException(status_code=400, detail="原任务功能截图已丢失，无法重试")
+    reset_job = store.reset_job_for_retry(job_id)
+    jobs.start_job(job_id)
+    return reset_job or job
+
+
+@app.post("/api/jobs/{job_id}/confirm")
+async def confirm_job(job_id: str, prompt: str = Form("")) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if job["status"] != "running" or job["stage"] != "awaiting_confirm":
+        raise HTTPException(status_code=400, detail="当前任务无需确认 Prompt")
+    if not config.ARK_API_KEY:
+        raise HTTPException(
+            status_code=400,
+            detail="服务端未配置 ARK_API_KEY，请复制 .env.example 为 .env 并填入 API Key 后重启服务",
+        )
+    jobs.confirm_job(job_id, prompt or None)
+    return store.get_job(job_id) or job
 
 
 @app.post("/api/jobs/{job_id}/reply")

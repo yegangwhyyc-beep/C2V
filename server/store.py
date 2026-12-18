@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     material_name TEXT,
     material_kind TEXT,
     material_path TEXT,
+    screenshots TEXT,
+    full_prompt TEXT,
+    prompt_blocks TEXT,
     status TEXT NOT NULL DEFAULT 'queued',
     stage TEXT NOT NULL DEFAULT 'queued',
     stage_detail TEXT NOT NULL DEFAULT '',
@@ -68,6 +71,9 @@ JOB_COLUMNS = (
     "material_name",
     "material_kind",
     "material_path",
+    "screenshots",
+    "full_prompt",
+    "prompt_blocks",
     "status",
     "stage",
     "stage_detail",
@@ -109,6 +115,12 @@ def init() -> None:
             if "module" in columns:
                 _conn.execute("UPDATE jobs SET topic = module")
             _conn.execute("UPDATE jobs SET topic = 'GENERAL' WHERE topic IS NULL")
+        if "screenshots" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN screenshots TEXT")
+        if "full_prompt" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN full_prompt TEXT")
+        if "prompt_blocks" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN prompt_blocks TEXT")
         _conn.commit()
 
 
@@ -125,13 +137,25 @@ def _next_rev() -> int:
 
 
 def _job_row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
-    return dict(row) if row is not None else None
+    if row is None:
+        return None
+    item = dict(row)
+    if item.get("screenshots"):
+        try:
+            item["screenshots"] = json.loads(item["screenshots"])
+        except ValueError:
+            item["screenshots"] = []
+    else:
+        item["screenshots"] = []
+    return item
 
 
 def create_job(**fields: Any) -> dict[str, Any]:
     now = now_iso()
     job_id = fields.get("id") or str(uuid.uuid4())
     record = {key: fields.get(key) for key in JOB_COLUMNS}
+    if isinstance(record.get("screenshots"), (list, dict)):
+        record["screenshots"] = json.dumps(record["screenshots"], ensure_ascii=False)
     record.update(
         id=job_id,
         status=fields.get("status") or "queued",
@@ -158,12 +182,36 @@ def get_job(job_id: str) -> dict[str, Any] | None:
     return _job_row_to_dict(row)
 
 
+def reset_job_for_retry(job_id: str) -> dict[str, Any] | None:
+    """重置失败任务以便在原任务记录上重新执行。"""
+    now = now_iso()
+    with _lock:
+        _db().execute("DELETE FROM job_events WHERE job_id = ?", (job_id,))
+        _db().execute(
+            "UPDATE jobs SET session_id = NULL, status = 'queued', stage = 'queued', "
+            "stage_detail = '', waiting = 0, video_url = NULL, video_name = NULL, "
+            "video_path = NULL, error = NULL, full_prompt = NULL, prompt_blocks = NULL, updated_at = ? "
+            "WHERE id = ?",
+            (now, job_id),
+        )
+        _db().commit()
+    return get_job(job_id)
+
+
+def list_jobs_without_prompt() -> list[dict[str, Any]]:
+    with _lock:
+        rows = _db().execute(
+            "SELECT * FROM jobs WHERE full_prompt IS NULL OR full_prompt = '' ORDER BY created_at ASC"
+        ).fetchall()
+    return [item for item in (_job_row_to_dict(row) for row in rows) if item]
+
+
 def list_jobs(limit: int = 30) -> list[dict[str, Any]]:
     with _lock:
         rows = _db().execute(
             "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [item for item in (_job_row_to_dict(row) for row in rows) if item]
 
 
 def update_job(job_id: str, **fields: Any) -> dict[str, Any] | None:

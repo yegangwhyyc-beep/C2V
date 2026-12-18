@@ -1,5 +1,7 @@
 """产品知识视频提示词构建：先选领域，再选内容主题。"""
 
+VIDEO_KINDS = {"mp4", "avi", "mov"}
+
 SAP_TOPICS = {
     "FI": "FI 财务会计（总账、应收应付、资产会计）",
     "CO": "CO 管理会计（成本中心、利润中心、产品成本）",
@@ -39,6 +41,16 @@ FIRE_TOPICS = {
     "GENERAL": "消防设备综合操作",
 }
 
+MOBILE_TOPICS = {
+    "CAMERA": "拍照与影像新功能",
+    "AI": "AI 智能与助手功能",
+    "SYSTEM": "系统设置与个性化",
+    "EFFICIENCY": "快捷手势与效率操作",
+    "CONNECT": "连接与多设备协同",
+    "PRIVACY": "隐私与安全设置",
+    "GENERAL": "手机全场景功能操作",
+}
+
 GENERIC_TOPICS = {
     "GENERAL": "通用产品操作",
 }
@@ -48,6 +60,8 @@ AUDIENCES = {
     "keyuser": "日常使用该产品的业务关键用户",
     "consultant": "产品实施顾问与内部顾问",
     "manager": "关注流程与管控点的管理层",
+    "consumer": "普通手机用户或刚入手新机的用户，不熟悉功能入口",
+    "clerk": "门店导购与客服人员，需要向顾客快速演示功能",
 }
 
 LANGUAGES = {
@@ -66,6 +80,29 @@ GENERIC_GUIDANCE = """1. 只使用材料中出现的操作步骤、产品/功能
 3. 严格按真实使用顺序组织：使用场景与准备 → 操作/使用步骤 → 参数与状态确认 → 安全注意事项 → 常见问题与处理。
 4. 同一术语全片保持一致；型号、数字、单位、参数范围必须与材料一致。
 5. 旁白与字幕内容一致，语速适中，适合产品培训场景。"""
+
+MOBILE_GUIDANCE = """1. 只使用材料、截图或功能视频中出现的功能名称、入口路径（如「设置 > 隐私 > 权限管理」）、菜单/按钮原文、适用机型和系统版本；未出现的信息不要臆造。
+2. 每一步必须包含三要素：入口路径、点击位置、预期界面反馈；步骤顺序与截图/视频上传顺序或材料描述保持一致。
+3. 涉及手机界面时保留界面上的原文名称，并在旁白或字幕中用中文解释其作用。
+4. 开场说明前置条件（机型、系统版本、是否需要登录/联网/授权权限）。
+5. 面向普通手机用户，语言口语化、短句、节奏快，避免内部术语；同一名称全片保持一致。"""
+
+DEFAULT_NARRATIVE = """- 开场：用一句话说明这条视频解决什么业务问题。
+- 主体：分步骤演示，每一步讲清「做什么、为什么、注意什么」。
+- 结尾：总结关键步骤清单，并给出 1–2 条实务提醒。"""
+
+DEFAULT_VISUAL = """- 16:9 横版，画面简洁、专业，适合企业内训与客户培训。
+- 关键步骤配清晰的字幕标题，避免大面积文字堆叠。
+- 需要示意界面或设备时，使用简洁的示意图表达关键位置和操作路径，不要伪造真实系统截图或设备实拍。"""
+
+MOBILE_NARRATIVE = """- 开场：用真实使用痛点引出新功能价值，并说明前置条件。
+- 主体：先给出完整入口路径，再逐步演示操作，每一步讲清「点哪里、会看到什么、下一步做什么」。
+- 对比：展示操作前后的效果对比或典型使用场景。
+- 结尾：用一句话总结步骤清单，并提醒适用机型、系统版本或注意事项。"""
+
+MOBILE_VISUAL = """- 9:16 竖屏短视频版式，画面明快、节奏紧凑，字幕大而清晰。
+- 使用简洁的手机界面示意图还原关键页面，用高亮圈、手指动效和步骤编号标出点击位置。
+- 若提供了手机功能截图或功能视频，以其中的界面布局、菜单与按钮原文及位置为准；未提供截图或视频的界面使用简洁示意图，不要伪造真实系统截图或设备实拍。"""
 
 DOMAINS = {
     "sap": {
@@ -164,6 +201,33 @@ DOMAINS = {
         "guidance": GENERIC_GUIDANCE,
         "no_material_hint": "【材料】本次没有上传材料，请基于消防设备的通用操作规范与安全要求组织内容；不确定的信息不要臆造。",
     },
+    "mobile": {
+        "label": "手机功能说明",
+        "product_noun": "手机",
+        "title_hint": "例如：AI 消除路人怎么用（拍照新功能）",
+        "prompt_hint": "例如：讲清入口在哪、每一步点哪里、效果前后对比和适用机型。",
+        "default_audience": "consumer",
+        "presets": [
+            {
+                "label": "AI 消除路人",
+                "text": "以手机相册的 AI 消除功能为例，从打开相册选图、进入编辑、选择 AI 消除、圈选路人到生成效果对比，完整演示每一步点击位置与界面反馈。",
+            },
+            {
+                "label": "新拍照功能首发",
+                "text": "介绍系统更新后新增的拍照功能，讲清入口位置、开启方式、关键选项、拍摄效果对比以及适用机型和系统版本。",
+            },
+            {
+                "label": "换机数据迁移",
+                "text": "讲清两台手机之间数据迁移的准备、连接方式、选择数据类型和迁移后检查，并提醒迁移中的常见注意事项。",
+            },
+        ],
+        "topics": MOBILE_TOPICS,
+        "default_topic": "GENERAL",
+        "guidance": MOBILE_GUIDANCE,
+        "narrative": MOBILE_NARRATIVE,
+        "visual": MOBILE_VISUAL,
+        "no_material_hint": "【材料】本次没有上传讲解材料、功能截图或功能视频，请基于该功能的通用操作路径组织内容；不确定的入口、菜单名称和适用机型不要臆造，并在旁白或字幕中提醒「具体入口以实际机型和系统版本为准」。",
+    },
     "other": {
         "label": "其他通用产品",
         "product_noun": "产品",
@@ -222,6 +286,7 @@ def domain_options() -> list[dict]:
                 "prompt_hint": domain["prompt_hint"],
                 "presets": domain["presets"],
                 "default_topic": domain["default_topic"],
+                "default_audience": domain.get("default_audience", "keyuser"),
                 "topics": [
                     {"value": topic_key, "label": label}
                     for topic_key, label in domain["topics"].items()
@@ -242,19 +307,43 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
         "围绕材料中的核心内容，按真实操作顺序讲清楚关键步骤、关键参数与注意事项。"
     )
 
+    attachments = job.get("screenshots") or []
+    videos = [item for item in attachments if (item.get("kind") or "").lower() in VIDEO_KINDS]
+    shots = [item for item in attachments if (item.get("kind") or "").lower() not in VIDEO_KINDS]
     if has_material and material_is_file:
         material_hint = "【材料】原始材料以文档附件形式随本条消息提交，请完整读取，并以材料中的流程、步骤、参数和结论为准。"
     elif has_material:
         material_hint = "【材料】原始材料正文见后续文本块，请完整读取，并以材料中的流程、步骤、参数和结论为准。"
+    elif shots or videos:
+        material_hint = ""
     else:
         material_hint = domain["no_material_hint"]
+    if shots:
+        shot_hint = (
+            f"【截图】随消息提交了 {len(shots)} 张手机功能界面截图，按上传顺序编号（图1、图2…），"
+            "部分截图可能附带图片说明。请逐张读取，结合截图内容、上传顺序和图片说明判断其对应步骤；"
+            "一张图可对应多个步骤，多张图也可对应同一步骤，图片说明仅作辅助线索，截图内容仍是界面布局、"
+            "菜单与按钮原文及位置的依据；截图未覆盖的信息不要臆造。"
+        )
+        material_hint = "\n".join(part for part in (material_hint, shot_hint) if part)
+    if videos:
+        video_hint = (
+            f"【功能视频】随消息提交了 {len(videos)} 个手机功能操作演示视频（MP4/AVI/MOV），按上传顺序编号（视频1、视频2…），"
+            "部分视频可能附带说明。请完整读取视频中的操作步骤、界面布局、入口路径、菜单与按钮原文及结果反馈，"
+            "结合视频内容、上传顺序和说明组织讲解；视频未覆盖的信息不要臆造。"
+        )
+        material_hint = "\n".join(part for part in (material_hint, video_hint) if part)
+
+    narrative = domain.get("narrative") or DEFAULT_NARRATIVE
+    visual = domain.get("visual") or DEFAULT_VISUAL
+    audience = job.get("audience") or domain.get("default_audience", "keyuser")
 
     return f"""你正在为{domain["product_noun"]}制作一条知识讲解视频，请完成脚本编写、画面设计与旁白配音。
 
 【视频主题】{title}
 【所属领域】{domain["label"]}
 【内容主题】{domain["topics"][topic_key]}
-【目标受众】{audience_label(job.get("audience", "keyuser"))}
+【目标受众】{audience_label(audience)}
 【目标时长】约 {duration} 秒
 【视频语言】{language_label(job.get("language", "zh"))}
 
@@ -265,13 +354,9 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
 {domain["guidance"]}
 
 【叙事结构】
-- 开场：用一句话说明这条视频解决什么业务问题。
-- 主体：分步骤演示，每一步讲清「做什么、为什么、注意什么」。
-- 结尾：总结关键步骤清单，并给出 1–2 条实务提醒。
+{narrative}
 
 【画面与版式】
-- 16:9 横版，画面简洁、专业，适合企业内训与客户培训。
-- 关键步骤配清晰的字幕标题，避免大面积文字堆叠。
-- 需要示意界面或设备时，使用简洁的示意图表达关键位置和操作路径，不要伪造真实系统截图或设备实拍。
+{visual}
 
 {material_hint}"""

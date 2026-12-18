@@ -66,6 +66,23 @@
           </div>
         </div>
 
+        <div class="field hidden" id="screenshotField">
+          <span class="field-label">功能截图 / 视频 <em class="muted">可选 · 按操作顺序上传，最多 10 个</em></span>
+          <div class="dropzone screenshot-zone" id="screenshotDropzone" tabindex="0" role="button" aria-label="上传手机功能截图或视频">
+            <input type="file" id="screenshotInput" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.ico,.jp2,.sgi,.icns,.mp4,.avi,.mov" multiple hidden />
+            <div class="dz-empty">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+                <circle cx="9" cy="10" r="1.5" />
+                <path d="M5 17l4.5-4 3 2.5 2.5-2 4 3.5" />
+              </svg>
+              <div><strong>点击或拖拽上传功能截图或视频</strong></div>
+              <small>支持 PNG / JPG / WEBP 等图片及 MP4 / AVI / MOV 视频；请先对账号等隐私信息打码</small>
+            </div>
+          </div>
+          <div class="screenshot-list hidden" id="screenshotList"></div>
+        </div>
+
         <label class="field">
           <span class="field-label">所属领域</span>
           <select id="domainSelect" name="domain"></select>
@@ -164,6 +181,18 @@
               </button>
             </div>
             <button class="cancel-btn hidden" id="cancelJob" type="button">取消任务</button>
+          </div>
+          <div class="result-prompt hidden" id="resultPromptCard">
+            <div class="result-prompt-head">
+              <span class="field-label">请求方舟的完整 Prompt</span>
+              <div class="result-prompt-actions">
+                <button class="text-btn hidden" id="editPrompt" type="button">编辑</button>
+                <button class="primary-btn small hidden" id="confirmPrompt" type="button">确认并发起请求</button>
+                <button class="text-btn" id="copyPrompt" type="button">复制</button>
+              </div>
+            </div>
+            <pre class="result-prompt-text" id="resultPrompt"></pre>
+            <textarea class="result-prompt-edit hidden" id="resultPromptInput" spellcheck="false"></textarea>
           </div>
         </div>
 

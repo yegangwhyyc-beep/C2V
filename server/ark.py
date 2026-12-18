@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import mimetypes
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -175,7 +176,7 @@ class ArkClient:
 
     async def upload_file(self, path: Path) -> dict[str, Any]:
         url = f"{self.base}/files"
-        mime = "application/pdf" if path.suffix.lower() == ".pdf" else "application/octet-stream"
+        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         timeout = httpx.Timeout(connect=30, read=600, write=600, pool=60)
         async with httpx.AsyncClient(timeout=timeout) as client:
             try:

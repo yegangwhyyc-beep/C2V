@@ -29,9 +29,17 @@ WATCH_TIMEOUT = int(_env("WATCH_TIMEOUT", "3600"))
 POLL_INTERVAL = int(_env("POLL_INTERVAL", "15"))
 STREAM_RETRY_DELAY = float(_env("STREAM_RETRY_DELAY", "2"))
 MAX_MATERIAL_BYTES = int(_env("MAX_MATERIAL_BYTES", str(100 * 1024 * 1024)))
+MAX_SCREENSHOTS = int(_env("MAX_SCREENSHOTS", "10"))
+MAX_SCREENSHOT_BYTES = int(_env("MAX_SCREENSHOT_BYTES", str(20 * 1024 * 1024)))
+MAX_VIDEO_BYTES = int(_env("MAX_VIDEO_BYTES", str(200 * 1024 * 1024)))
 
 TEXT_BLOCK_LIMIT = 30000
 MAX_MATERIAL_BLOCKS = 10
+# 上游 user.message 最多支持 20 个内容块
+MAX_CONTENT_BLOCKS = 20
+# 上传上游前压缩截图，避免多张原图导致模型请求负载过大
+MAX_IMAGE_EDGE = 1600
+IMAGE_JPEG_QUALITY = 82
 
 # ---- 登录认证（单账号 + HMAC 签名 Cookie，无需数据库） ----
 # 未设置 AUTH_PASSWORD 时自动关闭认证，便于本地开发；部署到公网必须设置。
@@ -51,6 +59,29 @@ SUPPORTED_MATERIALS = {
     ".docx": "docx",
     ".doc": "doc",
     ".txt": "txt",
+}
+
+SUPPORTED_SCREENSHOTS = {
+    ".png": "png",
+    ".jpg": "jpg",
+    ".jpeg": "jpeg",
+    ".webp": "webp",
+    ".gif": "gif",
+    ".bmp": "bmp",
+    ".tif": "tiff",
+    ".tiff": "tiff",
+    ".heic": "heic",
+    ".heif": "heif",
+    ".ico": "ico",
+    ".jp2": "jp2",
+    ".sgi": "sgi",
+    ".icns": "icns",
+}
+
+SUPPORTED_VIDEOS = {
+    ".mp4": "mp4",
+    ".avi": "avi",
+    ".mov": "mov",
 }
 
 

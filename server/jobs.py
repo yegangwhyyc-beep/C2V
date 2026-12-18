@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from . import config, materials, prompts, store
@@ -68,10 +69,71 @@ def start_job(job_id: str) -> None:
     TASKS[job_id] = asyncio.create_task(_run_job(job_id))
 
 
+def backfill_prompts() -> None:
+    """为旧版本创建、未保存 full_prompt 的历史任务补全展示用 Prompt。"""
+    for job in store.list_jobs_without_prompt():
+        if job["status"] in ("queued", "running"):
+            continue
+        try:
+            blocks = _reconstruct_blocks(job)
+            prompt_text = materials.blocks_to_prompt(blocks)
+        except Exception:  # noqa: BLE001
+            logger.exception("补全任务 %s 的 Prompt 失败", job["id"])
+            continue
+        if prompt_text:
+            store.update_job(job["id"], full_prompt=prompt_text)
+
+
+def _reconstruct_blocks(job: dict) -> list[dict]:
+    material_path = job.get("material_path")
+    material_kind = job.get("material_kind") or ""
+    has_material = bool(material_path)
+    instruction = prompts.build_instruction(
+        job, has_material, material_kind == "pdf"
+    )
+    blocks: list[dict] = [{"type": "text", "text": instruction}]
+    if has_material:
+        path = Path(material_path)
+        name = job.get("material_name") or path.name
+        if material_kind == "pdf":
+            blocks.append(
+                {
+                    "type": "document",
+                    "title": name,
+                    "context": "产品知识讲解视频的原始材料，作为讲解内容依据",
+                }
+            )
+        elif path.is_file():
+            text = materials.normalize_text(materials.extract_text(path, material_kind))
+            chunks, _ = materials.chunk_text(
+                text, config.TEXT_BLOCK_LIMIT, config.MAX_MATERIAL_BLOCKS
+            )
+            total = len(chunks)
+            for index, chunk in enumerate(chunks, start=1):
+                blocks.append(
+                    {
+                        "type": "text",
+                        "text": f"【材料 {index}/{total}：{name}】\n{chunk}",
+                    }
+                )
+    screenshots = job.get("screenshots") or []
+    for index, item in enumerate(screenshots, start=1):
+        blocks.append(
+            {
+                "type": "image",
+                "title": f"图{index}：{item.get('name') or f'功能截图 {index}'}",
+                "context": "手机功能操作界面截图，作为界面布局、菜单与按钮原文及位置的依据",
+            }
+        )
+    return blocks
+
+
 def resume_jobs() -> None:
     """服务重启后，仅恢复仍在生成/下载阶段且有会话 ID 的任务。"""
     for job in store.list_jobs(limit=200):
         if job["status"] not in ("queued", "running"):
+            continue
+        if job["stage"] == "awaiting_confirm":
             continue
         if job.get("session_id") and job["stage"] in ("generating", "downloading"):
             TASKS[job["id"]] = asyncio.create_task(_watch(job["id"], job["session_id"]))
@@ -132,6 +194,16 @@ async def submit_reply(
         file_blocks, note = await materials.prepare_reply_attachments(files, ark)
         blocks.extend(file_blocks)
     await ark.submit_message(job["session_id"], event_id, blocks)
+    if blocks:
+        reply_prompt = materials.blocks_to_prompt(blocks)
+        current = store.get_job(job["id"]) or job
+        existing = current.get("full_prompt") or ""
+        combined = (
+            f"{existing}\n\n==================== 补充说明 ====================\n\n{reply_prompt}"
+            if existing
+            else reply_prompt
+        )
+        store.update_job(job["id"], full_prompt=combined)
     summary = text or "已提交补充材料"
     if note:
         summary = f"{summary}（{note}）"
@@ -182,9 +254,71 @@ async def _run_job(job_id: str) -> None:
         instruction = prompts.build_instruction(
             job, has_material, job.get("material_kind") == "pdf"
         )
-        blocks, summary = await materials.prepare_material(job, ark, instruction)
+        blocks, _summary = await materials.prepare_material(job, ark, instruction)
+        store.update_job(
+            job_id,
+            full_prompt=materials.blocks_to_prompt(blocks),
+            prompt_blocks=json.dumps(blocks, ensure_ascii=False),
+        )
+        _stage(job_id, "awaiting_confirm", "Prompt 已生成，请确认或编辑后发起请求")
+    except asyncio.CancelledError:
+        raise
+    except (ArkError, MaterialError) as exc:
+        message = exc.display() if isinstance(exc, ArkError) else str(exc)
+        _fail(job_id, message)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("任务 %s 执行异常", job_id)
+        _fail(job_id, f"任务执行异常：{exc}")
 
-        _stage(job_id, "submitting", "正在提交制作要求…")
+
+def confirm_job(job_id: str, prompt: str | None = None) -> None:
+    """用户确认（可带编辑后的 Prompt）后正式提交方舟请求。"""
+    job = store.get_job(job_id)
+    if not job:
+        return
+    if prompt and prompt.strip():
+        store.update_job(job_id, full_prompt=prompt.strip())
+    _stage(job_id, "submitting", "正在提交制作要求…")
+    task = TASKS.get(job_id)
+    if task and not task.done():
+        task.cancel()
+    TASKS[job_id] = asyncio.create_task(_submit_job(job_id))
+
+
+def _blocks_for_submit(job: dict) -> list[dict]:
+    stored: list[dict] = []
+    raw_blocks = job.get("prompt_blocks")
+    if raw_blocks:
+        try:
+            parsed = json.loads(raw_blocks)
+            if isinstance(parsed, list):
+                stored = parsed
+        except ValueError:
+            stored = []
+    attachments = [
+        block
+        for block in stored
+        if isinstance(block, dict) and block.get("type") != "text"
+    ]
+    prompt_text = (job.get("full_prompt") or "").strip()
+    blocks: list[dict] = []
+    if prompt_text:
+        blocks.append({"type": "text", "text": prompt_text})
+    blocks.extend(attachments)
+    return blocks
+
+
+async def _submit_job(job_id: str) -> None:
+    job = store.get_job(job_id)
+    if not job or not job.get("session_id"):
+        _fail(job_id, "会话已丢失，请重试任务")
+        return
+    session_id = job["session_id"]
+    try:
+        blocks = _blocks_for_submit(job)
+        if not blocks:
+            raise ArkError("Prompt 内容为空，无法提交制作")
+        ark = ArkClient()
         receipt = await ark.submit_message(
             session_id, f"{job['client_job_id']}-submit", blocks
         )
@@ -197,10 +331,9 @@ async def _run_job(job_id: str) -> None:
             job_id,
             f"local-submitted-{session_id}",
             "system",
-            f"制作要求已提交。{summary}",
+            "制作要求已提交。",
             {"receipt_id": receipt_id},
         )
-
         _stage(job_id, "generating", "视频制作中，正在实时接收进度…")
         await _watch(job_id, session_id)
     except asyncio.CancelledError:
@@ -209,7 +342,7 @@ async def _run_job(job_id: str) -> None:
         message = exc.display() if isinstance(exc, ArkError) else str(exc)
         _fail(job_id, message)
     except Exception as exc:  # noqa: BLE001
-        logger.exception("任务 %s 执行异常", job_id)
+        logger.exception("任务 %s 提交异常", job_id)
         _fail(job_id, f"任务执行异常：{exc}")
 
 
