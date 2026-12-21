@@ -258,21 +258,207 @@ function escAttr(value) {
   return esc(value).replace(/`/g, "&#96;");
 }
 
-function linkify(text) {
-  const raw = String(text ?? "");
-  const pattern = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s<>"'`]+)/g;
-  let html = "";
-  let last = 0;
-  let match;
-  while ((match = pattern.exec(raw)) !== null) {
-    html += esc(raw.slice(last, match.index));
-    const url = match[2] || match[3];
-    const label = match[1] || url;
-    html += `<a href="${escAttr(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;
-    last = pattern.lastIndex;
+/* ------------------------------------------------------------------ Markdown 渲染 */
+
+const MD_TOKEN = "\u0001";
+
+function mdRestore(text, tokens) {
+  let out = text;
+  for (let pass = 0; pass < 4; pass++) {
+    const next = out.replace(/\u0001(\d+)\u0001/g, (_, idx) => tokens[Number(idx)] ?? "");
+    if (next === out) break;
+    out = next;
   }
-  html += esc(raw.slice(last));
-  return html.replace(/\n/g, "<br>");
+  return out;
+}
+
+function mdEmphasis(text) {
+  return text
+    .replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/__([^_\n]+?)__/g, "<strong>$1</strong>")
+    .replace(/~~([^~\n]+?)~~/g, "<del>$1</del>")
+    .replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, "$1<em>$2</em>")
+    .replace(/(^|[^\w])_([^_\n]+?)_(?!\w)/g, "$1<em>$2</em>");
+}
+
+function mdInline(raw) {
+  const tokens = [];
+  const stash = (html) => {
+    tokens.push(html);
+    return `${MD_TOKEN}${tokens.length - 1}${MD_TOKEN}`;
+  };
+
+  let text = esc(raw);
+
+  // 行内代码优先保护，避免内部符号被当作强调或链接
+  text = text.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${code}</code>`));
+
+  // 图片与 Markdown 链接（仅允许 http/https/mailto 协议）
+  text = text.replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, url) =>
+    stash(`<img alt="${alt}" src="${url}" />`));
+  text = text.replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^)\s]+)\)/g, (_, label, url) =>
+    stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${mdEmphasis(label)}</a>`));
+
+  // 自动链接
+  text = text.replace(/https?:\/\/[^\s\u0001]+/g, (match) => {
+    const trimmed = match.replace(/[.,;:!?)\]]+$/, "");
+    const trailing = match.slice(trimmed.length);
+    return `${stash(`<a href="${trimmed}" target="_blank" rel="noopener noreferrer">${trimmed}</a>`)}${trailing}`;
+  });
+
+  text = mdEmphasis(text);
+  text = text.replace(/\n/g, "<br>");
+  return mdRestore(text, tokens);
+}
+
+function isMdTableSep(line) {
+  if (!line || !line.includes("-") || !line.includes("|")) return false;
+  return /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(line);
+}
+
+function splitMdRow(line) {
+  let row = line.trim();
+  if (row.startsWith("|")) row = row.slice(1);
+  if (row.endsWith("|")) row = row.slice(0, -1);
+  return row.split("|").map((cell) => cell.trim());
+}
+
+function mdAlign(cell) {
+  const left = cell.startsWith(":");
+  const right = cell.endsWith(":");
+  if (left && right) return "center";
+  if (right) return "right";
+  if (left) return "left";
+  return "";
+}
+
+function mdAlignAttr(align) {
+  return align ? ` style="text-align:${align}"` : "";
+}
+
+function renderMarkdown(source) {
+  const raw = String(source ?? "").replace(/\r\n?/g, "\n");
+  if (!raw.trim()) return "";
+  const lines = raw.split("\n");
+  const out = [];
+  let i = 0;
+
+  const isBlockStart = (idx) => {
+    const line = lines[idx] ?? "";
+    if (/^\s*(```|~~~)/.test(line)) return true;
+    if (/^\s{0,3}#{1,6}\s+/.test(line)) return true;
+    if (/^\s{0,3}>/.test(line)) return true;
+    if (/^\s{0,3}(?:[-*+]\s|\d+[.)]\s)/.test(line)) return true;
+    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) return true;
+    if (line.includes("|") && isMdTableSep(lines[idx + 1] ?? "")) return true;
+    return false;
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
+
+    const fence = line.match(/^\s*(```|~~~)\s*([\w-]*)/);
+    if (fence) {
+      const marker = fence[1];
+      const lang = fence[2];
+      const code = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith(marker)) code.push(lines[i++]);
+      if (i < lines.length) i++;
+      out.push(`<pre>${lang ? `<span class="md-lang">${esc(lang)}</span>` : ""}<code>${esc(code.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (heading) {
+      const level = heading[1].length;
+      out.push(`<h${level}>${mdInline(heading[2])}</h${level}>`);
+      i++;
+      continue;
+    }
+
+    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      out.push("<hr />");
+      i++;
+      continue;
+    }
+
+    if (/^\s{0,3}>/.test(line)) {
+      const quote = [];
+      while (i < lines.length && /^\s{0,3}>/.test(lines[i])) {
+        quote.push(lines[i].replace(/^\s{0,3}>\s?/, ""));
+        i++;
+      }
+      out.push(`<blockquote>${renderMarkdown(quote.join("\n"))}</blockquote>`);
+      continue;
+    }
+
+    if (line.includes("|") && isMdTableSep(lines[i + 1] ?? "")) {
+      const headers = splitMdRow(line);
+      const aligns = splitMdRow(lines[i + 1]).map(mdAlign);
+      i += 2;
+      const rows = [];
+      while (
+        i < lines.length
+        && lines[i].trim()
+        && lines[i].includes("|")
+        && !/^\s{0,3}(?:[-*+]\s|>|#{1,6}\s)/.test(lines[i])
+      ) {
+        rows.push(splitMdRow(lines[i++]));
+      }
+      const headHtml = headers
+        .map((cell, idx) => `<th${mdAlignAttr(aligns[idx])}>${mdInline(cell)}</th>`)
+        .join("");
+      const bodyHtml = rows
+        .map((row) => `<tr>${headers.map((_, idx) => `<td${mdAlignAttr(aligns[idx])}>${mdInline(row[idx] ?? "")}</td>`).join("")}</tr>`)
+        .join("");
+      out.push(`<div class="md-table"><table><thead><tr>${headHtml}</tr></thead>${bodyHtml ? `<tbody>${bodyHtml}</tbody>` : ""}</table></div>`);
+      continue;
+    }
+
+    const ulMatch = line.match(/^\s{0,3}[-*+]\s+/);
+    const olMatch = line.match(/^\s{0,3}(\d+)[.)]\s+/);
+    if (ulMatch || olMatch) {
+      const ordered = Boolean(olMatch) && !ulMatch;
+      const itemPattern = ordered ? /^\s{0,3}\d+[.)]\s+(.*)$/ : /^\s{0,3}[-*+]\s+(.*)$/;
+      const start = ordered ? Number(olMatch[1]) : 1;
+      const items = [];
+      while (i < lines.length) {
+        const match = lines[i].match(itemPattern);
+        if (match) {
+          items.push(match[1]);
+          i++;
+          continue;
+        }
+        if (items.length && lines[i].trim() && /^\s{2,}\S/.test(lines[i])) {
+          items[items.length - 1] += `\n${lines[i].trim()}`;
+          i++;
+          continue;
+        }
+        if (!lines[i].trim() && i + 1 < lines.length && itemPattern.test(lines[i + 1])) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      const startAttr = ordered && start !== 1 ? ` start="${start}"` : "";
+      const itemsHtml = items.map((item) => `<li>${mdInline(item)}</li>`).join("");
+      out.push(ordered ? `<ol${startAttr}>${itemsHtml}</ol>` : `<ul>${itemsHtml}</ul>`);
+      continue;
+    }
+
+    const para = [line];
+    i++;
+    while (i < lines.length && lines[i].trim() && !isBlockStart(i)) para.push(lines[i++]);
+    out.push(`<p>${mdInline(para.join("\n"))}</p>`);
+  }
+
+  return out.join("");
 }
 
 function fmtBytes(bytes) {
@@ -1146,8 +1332,8 @@ function eventHtml(event) {
   const meta = EVENT_META[kind] || { icon: "·", label: kind };
   const time = fmtClock(event.created_at || event.updated_at);
   const body = kind === "tool" || kind === "tool_result"
-    ? `<div class="tool-pill">${esc(event.text || meta.label)}</div>`
-    : `<div class="tl-text">${linkify(event.text)}</div>`;
+    ? `<div class="tool-pill">${mdInline(event.text || meta.label)}</div>`
+    : `<div class="tl-text">${renderMarkdown(event.text)}</div>`;
   return `<div class="tl-item kind-${esc(kind)}">
     <div class="tl-icon">${esc(meta.icon)}</div>
     <div class="tl-body">

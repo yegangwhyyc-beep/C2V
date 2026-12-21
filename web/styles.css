@@ -1390,6 +1390,131 @@ video.screenshot-thumb {
   word-break: break-all;
 }
 
+.tl-text > :first-child {
+  margin-top: 0;
+}
+
+.tl-text > :last-child {
+  margin-bottom: 0;
+}
+
+.tl-text p {
+  margin: 0 0 8px;
+}
+
+.tl-text h1,
+.tl-text h2,
+.tl-text h3,
+.tl-text h4,
+.tl-text h5,
+.tl-text h6 {
+  margin: 10px 0 6px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #1f3246;
+}
+
+.tl-text h1 { font-size: 16px; }
+.tl-text h2 { font-size: 15px; }
+.tl-text h3 { font-size: 14px; }
+.tl-text h4,
+.tl-text h5,
+.tl-text h6 { font-size: 13px; }
+
+.tl-text ul,
+.tl-text ol {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+
+.tl-text li {
+  margin: 2px 0;
+}
+
+.tl-text code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  background: #e9eff7;
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.tl-text pre {
+  position: relative;
+  margin: 8px 0;
+  padding: 9px 11px;
+  background: #1f2d3d;
+  color: #e6eef7;
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.tl-text pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.tl-text pre .md-lang {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 10px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: #8fa6be;
+}
+
+.tl-text blockquote {
+  margin: 6px 0;
+  padding: 3px 10px;
+  border-left: 3px solid #c9d8e8;
+  color: #5d7389;
+}
+
+.tl-text hr {
+  border: none;
+  border-top: 1px solid #dde6f0;
+  margin: 8px 0;
+}
+
+.tl-text .md-table {
+  margin: 6px 0;
+  overflow-x: auto;
+}
+
+.tl-text table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.tl-text th,
+.tl-text td {
+  border: 1px solid #dde6f0;
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.tl-text th {
+  background: #eef3f9;
+  font-weight: 600;
+}
+
+.tl-text img {
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+.tl-item.kind-error .tl-text code {
+  background: #f7dcd8;
+}
+
+.tl-item.kind-error .tl-text pre {
+  background: #3a1f1c;
+  color: #ffe9e6;
+}
+
 .tl-item.kind-user .tl-text {
   background: #eef6ff;
   border-color: #d9e9fb;
