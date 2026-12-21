@@ -261,6 +261,10 @@ button {
   gap: 0 2px;
 }
 
+.field-row.duration-row {
+  grid-template-columns: 1.6fr 1fr;
+}
+
 .field-row .field {
   padding-right: 10px;
 }
@@ -423,8 +427,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 172px;
-  overflow-y: auto;
+  height: auto;
 }
 
 .screenshot-item {
@@ -512,6 +515,7 @@ video.screenshot-thumb {
 
 .segmented {
   display: flex;
+  flex-wrap: wrap;
   gap: 3px;
   padding: 3px;
   background: #f0f4f9;
@@ -519,13 +523,14 @@ video.screenshot-thumb {
 }
 
 .segmented button {
-  flex: 1;
+  flex: 1 1 auto;
   border: 0;
   background: transparent;
   border-radius: 8px;
-  padding: 7px 0;
+  padding: 7px 1px;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   color: var(--muted);
   transition: all 0.16s ease;
 }
@@ -705,7 +710,15 @@ video.screenshot-thumb {
   border-color: #cfe3f9;
 }
 
+.job-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .job-item {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   border: 0;
   background: transparent;
@@ -716,6 +729,25 @@ video.screenshot-thumb {
   gap: 10px;
   text-align: left;
   transition: all 0.14s ease;
+}
+
+.job-generate-btn {
+  flex: none;
+  margin-right: 8px;
+  border: 1px solid #cfe3f9;
+  background: #fff;
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  transition: all 0.16s ease;
+}
+
+.job-generate-btn:hover {
+  background: #eef6ff;
+  border-color: #a9cdf2;
 }
 
 .job-retry-btn {

@@ -223,8 +223,11 @@ async def create_job(
     domain: str = Form("sap"),
     topic: str = Form("GENERAL"),
     audience: str = Form("keyuser"),
-    duration: int = Form(90),
+    duration: str = Form("90"),
     language: str = Form("zh"),
+    aspect: str = Form(""),
+    resolution: str = Form(""),
+    fps: str = Form(""),
     material: UploadFile | None = File(None),
     screenshots: list[UploadFile] = File(default=[]),
     screenshot_notes: list[str] = Form(default=[]),
@@ -244,7 +247,18 @@ async def create_job(
         audience = "keyuser"
     if language not in prompts.LANGUAGES:
         language = "zh"
-    duration = max(30, min(int(duration), 600))
+    duration_raw = str(duration).strip().lower()
+    if duration_raw in ("auto", "", "0"):
+        duration = 0
+    else:
+        try:
+            duration = int(duration_raw)
+        except ValueError:
+            duration = 90
+        duration = max(30, min(duration, 600))
+    aspect = prompts.resolve_aspect(domain, aspect)
+    resolution = prompts.resolve_resolution(resolution)
+    fps = prompts.resolve_fps(fps)
 
     material_name = None
     material_kind = None
@@ -274,6 +288,9 @@ async def create_job(
         audience=audience,
         duration=duration,
         language=language,
+        aspect=aspect,
+        resolution=resolution,
+        fps=fps,
         prompt=prompt.strip(),
         material_name=material_name,
         material_kind=material_kind,
@@ -311,12 +328,12 @@ async def cancel_job(job_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/jobs/{job_id}/retry")
-async def retry_job(job_id: str) -> dict[str, Any]:
+async def retry_job(job_id: str, prompt: str = Form("")) -> dict[str, Any]:
     job = store.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在")
-    if job["status"] != "failed":
-        raise HTTPException(status_code=400, detail="仅失败的任务支持重试")
+    if job["status"] not in ("failed", "cancelled"):
+        raise HTTPException(status_code=400, detail="仅失败或已取消的任务支持重试")
     if not config.ARK_API_KEY:
         raise HTTPException(
             status_code=400,
@@ -328,9 +345,25 @@ async def retry_job(job_id: str) -> dict[str, Any]:
     for item in job.get("screenshots") or []:
         if not Path(item.get("path") or "").is_file():
             raise HTTPException(status_code=400, detail="原任务功能截图已丢失，无法重试")
-    reset_job = store.reset_job_for_retry(job_id)
-    jobs.start_job(job_id)
+    prompt_text = prompt.strip()
+    reset_job = store.reset_job_for_retry(job_id, prompt_text or None)
+    jobs.start_job(job_id, reuse_prompt=bool(prompt_text))
     return reset_job or job
+
+
+@app.post("/api/jobs/{job_id}/prompt")
+async def save_job_prompt(job_id: str, prompt: str = Form("")) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    awaiting = job["status"] == "running" and job["stage"] == "awaiting_confirm"
+    if job["status"] not in ("failed", "cancelled") and not awaiting:
+        raise HTTPException(status_code=400, detail="当前任务状态不支持保存 Prompt")
+    prompt_text = prompt.strip()
+    if not prompt_text:
+        raise HTTPException(status_code=400, detail="Prompt 内容不能为空")
+    updated = store.update_job(job_id, full_prompt=prompt_text)
+    return updated or job
 
 
 @app.post("/api/jobs/{job_id}/confirm")
@@ -446,6 +479,45 @@ async def stream_job(job_id: str, request: Request, after: int = 0) -> Streaming
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.get("/api/jobs/{job_id}/material")
+async def job_material(job_id: str) -> FileResponse:
+    job = store.get_job(job_id)
+    raw = job.get("material_path") if job else None
+    if not raw:
+        raise HTTPException(status_code=404, detail="讲解材料不存在")
+    path = Path(raw)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="讲解材料文件已丢失")
+    return FileResponse(path, filename=job.get("material_name") or path.name)
+
+
+@app.get("/api/jobs/{job_id}/screenshot/{index}")
+async def job_screenshot(job_id: str, index: int) -> FileResponse:
+    job = store.get_job(job_id)
+    items = job.get("screenshots") if job else None
+    if not items or index < 0 or index >= len(items):
+        raise HTTPException(status_code=404, detail="功能附件不存在")
+    raw = items[index].get("path")
+    path = Path(raw) if raw else None
+    if not path or not path.is_file():
+        raise HTTPException(status_code=404, detail="功能附件文件已丢失")
+    return FileResponse(path)
+
+
+@app.get("/media/{job_id}/poster.jpg")
+async def video_poster(job_id: str) -> FileResponse:
+    job = store.get_job(job_id)
+    if not job or not job.get("video_name"):
+        raise HTTPException(status_code=404, detail="成片不存在")
+    source = config.VIDEO_DIR / job["video_name"]
+    if not source.exists():
+        raise HTTPException(status_code=404, detail="成片文件已丢失")
+    poster = await asyncio.to_thread(jobs.generate_video_poster, source)
+    if not poster:
+        raise HTTPException(status_code=404, detail="预览图不可用")
+    return FileResponse(poster, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/media/{job_id}/{filename}")

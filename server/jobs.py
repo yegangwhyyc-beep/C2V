@@ -4,7 +4,11 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
+import shutil
+import struct
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -62,11 +66,11 @@ class _WatchState:
         self.final_task: asyncio.Task | None = None
 
 
-def start_job(job_id: str) -> None:
+def start_job(job_id: str, reuse_prompt: bool = False) -> None:
     task = TASKS.get(job_id)
     if task and not task.done():
         return
-    TASKS[job_id] = asyncio.create_task(_run_job(job_id))
+    TASKS[job_id] = asyncio.create_task(_run_job(job_id, reuse_prompt))
 
 
 def backfill_prompts() -> None:
@@ -222,7 +226,7 @@ async def submit_reply(
 # ---------------------------------------------------------------------- 主流程
 
 
-async def _run_job(job_id: str) -> None:
+async def _run_job(job_id: str, reuse_prompt: bool = False) -> None:
     job = store.get_job(job_id)
     if not job:
         return
@@ -255,6 +259,11 @@ async def _run_job(job_id: str) -> None:
             job, has_material, job.get("material_kind") == "pdf"
         )
         blocks, _summary = await materials.prepare_material(job, ark, instruction)
+        if reuse_prompt and job.get("full_prompt"):
+            # 沿用用户编辑后的 Prompt，只刷新附件块，再直接提交制作。
+            store.update_job(job_id, prompt_blocks=json.dumps(blocks, ensure_ascii=False))
+            await _submit_job(job_id)
+            return
         store.update_job(
             job_id,
             full_prompt=materials.blocks_to_prompt(blocks),
@@ -603,6 +612,9 @@ async def _finalize(job_id: str, url: str) -> None:
         dest.unlink(missing_ok=True)
         return
 
+    await asyncio.to_thread(strip_video_cover, dest)
+    await asyncio.to_thread(generate_video_poster, dest)
+
     store.update_job(
         job_id,
         status="completed",
@@ -621,6 +633,123 @@ async def _finalize(job_id: str, url: str) -> None:
         "成片已生成，可在右侧预览或下载。",
         {"url": url, "video_name": filename},
     )
+
+
+# ---------------------------------------------------------------------- 视频优化
+
+MP4_CONTAINERS = {b"trak", b"mdia", b"minf", b"stbl", b"dinf", b"edts", b"mvex", b"moof", b"traf"}
+
+
+def _parse_boxes(data: bytes, start: int, end: int) -> list[tuple[bytes, int, int, int]]:
+    boxes = []
+    offset = start
+    while offset + 8 <= end:
+        size, kind = struct.unpack(">I4s", data[offset : offset + 8])
+        header = 8
+        if size == 1:
+            if offset + 16 > end:
+                break
+            size = struct.unpack(">Q", data[offset + 8 : offset + 16])[0]
+            header = 16
+        elif size == 0:
+            size = end - offset
+        if size < header or offset + size > end:
+            break
+        boxes.append((kind, offset, size, header))
+        offset += size
+    return boxes
+
+
+def _patch_chunk_offsets(payload: bytes, min_offset: int, shift: int) -> bytes:
+    out = bytearray()
+    for kind, offset, size, header in _parse_boxes(payload, 0, len(payload)):
+        raw = bytearray(payload[offset : offset + size])
+        if kind in (b"stco", b"co64") and header == 8 and len(raw) >= 16:
+            count = struct.unpack(">I", raw[12:16])[0]
+            fmt = ">I" if kind == b"stco" else ">Q"
+            width = 4 if kind == b"stco" else 8
+            if 16 + count * width <= len(raw):
+                values = list(struct.unpack(f">{count}{fmt[1]}", raw[16 : 16 + count * width]))
+                values = [v - shift if v >= min_offset else v for v in values]
+                raw[16 : 16 + count * width] = struct.pack(f">{count}{fmt[1]}", *values)
+        elif kind in MP4_CONTAINERS and header == 8:
+            patched = _patch_chunk_offsets(bytes(raw[8:]), min_offset, shift)
+            raw = bytearray(raw[:8]) + patched
+            struct.pack_into(">I", raw, 0, len(raw))
+        out += raw
+    return bytes(out)
+
+
+def strip_video_cover(path: Path) -> bool:
+    """移除 MP4 内嵌的大封面元数据并保持 moov 前置，缩短首帧加载时间。"""
+    try:
+        data = path.read_bytes()
+        top = _parse_boxes(data, 0, len(data))
+        moov = next((box for box in top if box[0] == b"moov"), None)
+        if not moov:
+            return False
+        _, moov_offset, moov_size, moov_header = moov
+        children = _parse_boxes(data, moov_offset + moov_header, moov_offset + moov_size)
+        removed = sum(size for kind, _, size, _ in children if kind == b"udta")
+        if removed <= 0:
+            return False
+        moov_end = moov_offset + moov_size
+        new_children = bytearray()
+        for kind, offset, size, header in children:
+            if kind == b"udta":
+                continue
+            raw = data[offset : offset + size]
+            if kind in MP4_CONTAINERS and header == 8:
+                raw = raw[:8] + _patch_chunk_offsets(raw[8:], moov_end, removed)
+            new_children += raw
+        moov_prefix = data[moov_offset + 8 : moov_offset + moov_header]
+        new_moov = (
+            struct.pack(">I4s", moov_header + len(new_children), b"moov")
+            + (moov_prefix if moov_header > 8 else b"")
+            + new_children
+        )
+        rebuilt = bytearray()
+        for kind, offset, size, _ in top:
+            if kind == b"moov":
+                rebuilt += new_moov
+            else:
+                rebuilt += data[offset : offset + size]
+        tmp = path.with_suffix(".opt.mp4")
+        tmp.write_bytes(rebuilt)
+        os.replace(tmp, path)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("视频封面元数据优化失败 %s：%s", path.name, exc)
+        return False
+
+
+def generate_video_poster(path: Path) -> Path | None:
+    """抽取视频首帧作为预览海报，缺失 ffmpeg 时跳过。"""
+    poster = path.with_suffix(".jpg")
+    if poster.exists() and poster.stat().st_size > 0:
+        return poster
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    tmp = path.with_suffix(".poster.jpg")
+    try:
+        subprocess.run(
+            [
+                ffmpeg, "-y", "-v", "error", "-i", str(path),
+                "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "5", str(tmp),
+            ],
+            check=True,
+            timeout=30,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if tmp.exists() and tmp.stat().st_size > 0:
+            os.replace(tmp, poster)
+            return poster
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("生成视频首帧海报失败 %s：%s", path.name, exc)
+        tmp.unlink(missing_ok=True)
+    return None
 
 
 # ---------------------------------------------------------------------- 状态

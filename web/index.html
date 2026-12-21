@@ -99,7 +99,7 @@
           </label>
         </div>
 
-        <div class="field-row">
+        <div class="field-row duration-row">
           <div class="field">
             <span class="field-label">目标时长</span>
             <div class="segmented" id="durationGroup">
@@ -107,11 +107,39 @@
               <button type="button" data-value="90" class="active">90s</button>
               <button type="button" data-value="120">120s</button>
               <button type="button" data-value="180">180s</button>
+              <button type="button" data-value="auto">自适应</button>
             </div>
           </div>
           <label class="field">
             <span class="field-label">视频语言</span>
             <select id="languageSelect" name="language"></select>
+          </label>
+        </div>
+
+        <div class="field">
+          <span class="field-label">视频版式</span>
+          <div class="segmented" id="aspectGroup">
+            <button type="button" data-value="16:9" class="active">横版 16:9</button>
+            <button type="button" data-value="9:16">竖版 9:16</button>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">分辨率</span>
+            <select id="resolutionSelect" name="resolution">
+              <option value="480p">480P</option>
+              <option value="720p" selected>720P</option>
+              <option value="1080p">1080P</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">帧率（FPS）</span>
+            <select id="fpsSelect" name="fps">
+              <option value="24">24 FPS</option>
+              <option value="30" selected>30 FPS</option>
+              <option value="60">60 FPS</option>
+            </select>
           </label>
         </div>
 
@@ -187,6 +215,7 @@
               <span class="field-label">请求方舟的完整 Prompt</span>
               <div class="result-prompt-actions">
                 <button class="text-btn hidden" id="editPrompt" type="button">编辑</button>
+                <button class="text-btn hidden" id="savePrompt" type="button">仅保存</button>
                 <button class="primary-btn small hidden" id="confirmPrompt" type="button">确认并发起请求</button>
                 <button class="text-btn" id="copyPrompt" type="button">复制</button>
               </div>
@@ -201,14 +230,6 @@
         </div>
 
         <div class="job-grid">
-          <div class="card timeline-card">
-            <div class="card-head slim">
-              <h2>制作进度</h2>
-              <span class="live-indicator" id="liveIndicator"><span class="pulse"></span>实时</span>
-            </div>
-            <div class="timeline" id="timeline"></div>
-          </div>
-
           <div class="result-col">
             <div class="card result-card">
               <div class="card-head slim">
@@ -232,6 +253,14 @@
               <div class="reply-files hidden" id="replyFiles"></div>
               <button class="secondary-btn" id="replyBtn" type="button">提交补充说明</button>
             </div>
+          </div>
+
+          <div class="card timeline-card">
+            <div class="card-head slim">
+              <h2>制作进度</h2>
+              <span class="live-indicator" id="liveIndicator"><span class="pulse"></span>实时</span>
+            </div>
+            <div class="timeline" id="timeline"></div>
           </div>
         </div>
       </article>

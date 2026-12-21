@@ -1,5 +1,7 @@
 """产品知识视频提示词构建：先选领域，再选内容主题。"""
 
+from typing import Any
+
 VIDEO_KINDS = {"mp4", "avi", "mov"}
 
 SAP_TOPICS = {
@@ -69,6 +71,31 @@ LANGUAGES = {
     "en": "英文",
 }
 
+ASPECTS = {
+    "16:9": "横版 16:9",
+    "9:16": "竖版 9:16",
+}
+
+RESOLUTIONS = {
+    "480p": "480P",
+    "720p": "720P",
+    "1080p": "1080P",
+}
+
+RESOLUTION_SIZES = {
+    ("16:9", "480p"): "854×480",
+    ("16:9", "720p"): "1280×720",
+    ("16:9", "1080p"): "1920×1080",
+    ("9:16", "480p"): "480×854",
+    ("9:16", "720p"): "720×1280",
+    ("9:16", "1080p"): "1080×1920",
+}
+
+FPS_OPTIONS = (24, 30, 60)
+DEFAULT_ASPECT = "16:9"
+DEFAULT_RESOLUTION = "720p"
+DEFAULT_FPS = 30
+
 SAP_GUIDANCE = """1. 只使用材料中出现的流程、事务代码（T-Code）、字段、单据类型和结论；材料未覆盖的内容不要臆造。
 2. 涉及 SAP 界面时，保留事务代码、字段名、按钮名的英文原文，并在旁白或字幕中用中文解释其含义。
 3. 严格按真实操作顺序组织：业务背景 → 进入路径 → 逐步操作 → 关键字段与校验 → 结果确认 → 常见错误与提示。
@@ -91,7 +118,7 @@ DEFAULT_NARRATIVE = """- 开场：用一句话说明这条视频解决什么业�
 - 主体：分步骤演示，每一步讲清「做什么、为什么、注意什么」。
 - 结尾：总结关键步骤清单，并给出 1–2 条实务提醒。"""
 
-DEFAULT_VISUAL = """- 16:9 横版，画面简洁、专业，适合企业内训与客户培训。
+DEFAULT_VISUAL = """- 画面简洁、专业，适合企业内训与客户培训。
 - 关键步骤配清晰的字幕标题，避免大面积文字堆叠。
 - 需要示意界面或设备时，使用简洁的示意图表达关键位置和操作路径，不要伪造真实系统截图或设备实拍。"""
 
@@ -100,9 +127,14 @@ MOBILE_NARRATIVE = """- 开场：用真实使用痛点引出新功能价值，�
 - 对比：展示操作前后的效果对比或典型使用场景。
 - 结尾：用一句话总结步骤清单，并提醒适用机型、系统版本或注意事项。"""
 
-MOBILE_VISUAL = """- 9:16 竖屏短视频版式，画面明快、节奏紧凑，字幕大而清晰。
+MOBILE_VISUAL = """- 画面明快、节奏紧凑，字幕大而清晰。
 - 使用简洁的手机界面示意图还原关键页面，用高亮圈、手指动效和步骤编号标出点击位置。
 - 若提供了手机功能截图或功能视频，以其中的界面布局、菜单与按钮原文及位置为准；未提供截图或视频的界面使用简洁示意图，不要伪造真实系统截图或设备实拍。"""
+
+ASPECT_VISUAL = {
+    "16:9": "版式固定为横版 16:9，所有画面构图、字幕与动效均按该比例制作。",
+    "9:16": "版式固定为竖版 9:16，所有画面构图、字幕与动效均按该比例制作。",
+}
 
 DOMAINS = {
     "sap": {
@@ -207,6 +239,7 @@ DOMAINS = {
         "title_hint": "例如：AI 消除路人怎么用（拍照新功能）",
         "prompt_hint": "例如：讲清入口在哪、每一步点哪里、效果前后对比和适用机型。",
         "default_audience": "consumer",
+        "default_aspect": "9:16",
         "presets": [
             {
                 "label": "AI 消除路人",
@@ -274,6 +307,28 @@ def language_label(code: str) -> str:
     return LANGUAGES.get(code, LANGUAGES["zh"])
 
 
+def resolve_aspect(domain_code: str | None, aspect_code: str | None) -> str:
+    """归一化版式；缺省时按领域默认版式。"""
+    if aspect_code in ASPECTS:
+        return aspect_code
+    domain_key, _ = resolve(domain_code, None)
+    default = DOMAINS[domain_key].get("default_aspect", DEFAULT_ASPECT)
+    return default if default in ASPECTS else DEFAULT_ASPECT
+
+
+def resolve_resolution(code: str | None) -> str:
+    key = (code or "").strip().lower()
+    return key if key in RESOLUTIONS else DEFAULT_RESOLUTION
+
+
+def resolve_fps(raw: Any) -> int:
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_FPS
+    return value if value in FPS_OPTIONS else DEFAULT_FPS
+
+
 def domain_options() -> list[dict]:
     """前端 /api/meta 使用的领域配置。"""
     options = []
@@ -287,6 +342,7 @@ def domain_options() -> list[dict]:
                 "presets": domain["presets"],
                 "default_topic": domain["default_topic"],
                 "default_audience": domain.get("default_audience", "keyuser"),
+                "default_aspect": domain.get("default_aspect", DEFAULT_ASPECT),
                 "topics": [
                     {"value": topic_key, "label": label}
                     for topic_key, label in domain["topics"].items()
@@ -301,7 +357,12 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
     domain = DOMAINS[domain_key]
     title = (job.get("title") or f"{domain['product_noun']}操作讲解").strip()
     prompt = (job.get("prompt") or "").strip()
-    duration = int(job.get("duration") or 90)
+    raw_duration = job.get("duration")
+    duration = int(raw_duration) if raw_duration is not None else 90
+    if duration > 0:
+        duration_line = f"【目标时长】约 {duration} 秒"
+    else:
+        duration_line = "【目标时长】自适应：根据材料内容、步骤数量与讲解节奏自行决定最合适的时长，不设固定目标"
 
     requirement = prompt or (
         "围绕材料中的核心内容，按真实操作顺序讲清楚关键步骤、关键参数与注意事项。"
@@ -337,6 +398,10 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
     narrative = domain.get("narrative") or DEFAULT_NARRATIVE
     visual = domain.get("visual") or DEFAULT_VISUAL
     audience = job.get("audience") or domain.get("default_audience", "keyuser")
+    aspect_key = resolve_aspect(domain_key, job.get("aspect"))
+    resolution_key = resolve_resolution(job.get("resolution"))
+    fps_value = resolve_fps(job.get("fps"))
+    size = RESOLUTION_SIZES[(aspect_key, resolution_key)]
 
     return f"""你正在为{domain["product_noun"]}制作一条知识讲解视频，请完成脚本编写、画面设计与旁白配音。
 
@@ -344,8 +409,11 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
 【所属领域】{domain["label"]}
 【内容主题】{domain["topics"][topic_key]}
 【目标受众】{audience_label(audience)}
-【目标时长】约 {duration} 秒
+{duration_line}
 【视频语言】{language_label(job.get("language", "zh"))}
+【视频版式】{ASPECTS[aspect_key]}
+【分辨率】{size}（{RESOLUTIONS[resolution_key]}）
+【帧率】{fps_value} FPS
 
 【讲解要求】
 {requirement}
@@ -357,6 +425,7 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
 {narrative}
 
 【画面与版式】
+- {ASPECT_VISUAL[aspect_key]}
 {visual}
 
 {material_hint}"""

@@ -8,6 +8,17 @@ const STATUS_TEXT = {
   cancelled: "已取消",
 };
 
+const ASPECT_LABELS = {
+  "16:9": "横版 16:9",
+  "9:16": "竖版 9:16",
+};
+
+const RESOLUTION_LABELS = {
+  "480p": "480P",
+  "720p": "720P",
+  "1080p": "1080P",
+};
+
 const STAGES = [
   { key: "creating_session", label: "创建会话" },
   { key: "preparing_material", label: "准备材料" },
@@ -117,6 +128,7 @@ const FALLBACK_META = {
       label: "手机功能说明",
       default_topic: "GENERAL",
       default_audience: "consumer",
+      default_aspect: "9:16",
       title_hint: "例如：AI 消除路人怎么用（拍照新功能）",
       prompt_hint: "例如：讲清入口在哪、每一步点哪里、效果前后对比和适用机型。",
       presets: [
@@ -170,16 +182,20 @@ const state = {
   lastRev: 0,
   es: null,
   snapshotTimer: null,
+  timelineFrame: 0,
   selectedFile: null,
   screenshots: [],
   replyFiles: [],
   duration: 90,
+  aspect: "16:9",
   submitting: false,
   cancelling: false,
   retrying: false,
+  restoreToken: 0,
   editingPrompt: false,
   promptDraft: "",
   confirmingPrompt: false,
+  savingPrompt: false,
 };
 
 document.addEventListener("DOMContentLoaded", init);
@@ -403,9 +419,20 @@ function applyDomain() {
   $("#titleInput").placeholder = domain.title_hint || "例如：产品标准操作流程讲解";
   $("#promptInput").placeholder = domain.prompt_hint || "例如：讲清产品的操作步骤、关键参数和注意事项。";
   renderPresets(domain.presets);
+  setAspect(domain.default_aspect === "9:16" ? "9:16" : "16:9");
   const isMobile = domain.value === "mobile";
   $("#screenshotField").classList.toggle("hidden", !isMobile);
   if (!isMobile && state.screenshots.length) clearScreenshots();
+}
+
+function setAspect(value) {
+  const aspect = value === "9:16" ? "9:16" : "16:9";
+  state.aspect = aspect;
+  const group = $("#aspectGroup");
+  if (!group) return;
+  group.querySelectorAll("button").forEach((item) => {
+    item.classList.toggle("active", item.dataset.value === aspect);
+  });
 }
 
 function renderPresets(presets) {
@@ -454,10 +481,16 @@ function bindForm() {
   $("#durationGroup").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-value]");
     if (!button) return;
-    state.duration = Number(button.dataset.value);
+    state.duration = button.dataset.value === "auto" ? "auto" : Number(button.dataset.value);
     $("#durationGroup")
       .querySelectorAll("button")
       .forEach((item) => item.classList.toggle("active", item === button));
+  });
+
+  $("#aspectGroup").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-value]");
+    if (!button) return;
+    setAspect(button.dataset.value);
   });
 
   $("#presetRow").addEventListener("click", (event) => {
@@ -488,6 +521,9 @@ async function handleSubmit(event) {
   formData.append("audience", $("#audienceSelect").value);
   formData.append("duration", String(state.duration));
   formData.append("language", $("#languageSelect").value);
+  formData.append("aspect", state.aspect);
+  formData.append("resolution", $("#resolutionSelect").value);
+  formData.append("fps", $("#fpsSelect").value);
   if (state.selectedFile) formData.append("material", state.selectedFile);
   if ($("#domainSelect").value === "mobile") {
     state.screenshots.forEach((item) => {
@@ -735,19 +771,28 @@ function bindJobList() {
       retryJobById(retryButton.dataset.retry);
       return;
     }
+    const generateButton = event.target.closest(".job-generate-btn");
+    if (generateButton) {
+      restoreJobToForm(generateButton.dataset.generate);
+      return;
+    }
     const item = event.target.closest(".job-item");
     if (item) openJob(item.dataset.id, true);
   });
   $("#refreshJobs").addEventListener("click", loadJobs);
 }
 
-async function retryJobById(jobId) {
+async function retryJobById(jobId, prompt = "") {
   if (!jobId || state.retrying) return;
   state.retrying = true;
   try {
-    await api(`/api/jobs/${encodeURIComponent(jobId)}/retry`, {
-      method: "POST",
-    });
+    const options = { method: "POST" };
+    if (prompt) {
+      const form = new FormData();
+      form.append("prompt", prompt);
+      options.body = form;
+    }
+    await api(`/api/jobs/${encodeURIComponent(jobId)}/retry`, options);
     toast("任务已重新开始");
     await loadJobs();
     await openJob(jobId, true);
@@ -767,23 +812,153 @@ function renderJobs() {
   list.innerHTML = state.jobs
     .map((job) => {
       const active = state.currentJob && state.currentJob.id === job.id ? " active" : "";
-      const meta = [domainLabel(job), topicLabel(job), fmtDateTime(job.created_at)]
+      const ended = ["completed", "failed", "cancelled"].includes(job.status);
+      const timeText = ended ? job.updated_at || job.created_at : job.created_at;
+      const meta = [domainLabel(job), topicLabel(job), fmtDateTime(timeText)]
         .filter(Boolean)
         .map(esc)
         .join(" · ");
       return `<div class="job-entry${active ? " active" : ""}">
-        <button class="job-item${active}" data-id="${escAttr(job.id)}" type="button">
-          <span class="job-dot ${escAttr(job.status)}"></span>
-          <span class="job-item-main">
-            <span class="job-item-title">${esc(job.title)}</span>
-            <span class="job-item-meta">${meta}</span>
-          </span>
-          <span class="job-item-stage">${esc(statusText(job))}</span>
-        </button>
-        ${job.status === "failed" ? `<button class="job-retry-btn" data-retry="${escAttr(job.id)}" type="button">重试任务</button>` : ""}
+        <div class="job-entry-row">
+          <button class="job-item${active}" data-id="${escAttr(job.id)}" type="button">
+            <span class="job-dot ${escAttr(job.status)}"></span>
+            <span class="job-item-main">
+              <span class="job-item-title">${esc(job.title)}</span>
+              <span class="job-item-meta">${meta}</span>
+            </span>
+            <span class="job-item-stage">${esc(statusText(job))}</span>
+          </button>
+          <button class="job-generate-btn" data-generate="${escAttr(job.id)}" type="button">重新生成</button>
+        </div>
+        ${job.status === "failed" || job.status === "cancelled" ? `<button class="job-retry-btn" data-retry="${escAttr(job.id)}" type="button">重试任务</button>` : ""}
       </div>`;
     })
     .join("");
+}
+
+async function restoreJobToForm(jobId) {
+  const job = state.jobs.find((item) => item.id === jobId);
+  if (!job) {
+    toast("任务数据不存在，请刷新任务记录后重试", "error");
+    return;
+  }
+  const token = ++state.restoreToken;
+  clearFile();
+  clearScreenshots();
+
+  const domainSelect = $("#domainSelect");
+  const domainValues = Array.from(domainSelect.options).map((item) => item.value);
+  if (domainValues.includes(job.domain)) domainSelect.value = job.domain;
+  applyDomain();
+
+  const topicSelect = $("#topicSelect");
+  const topic = job.topic || "";
+  if (topic && !Array.from(topicSelect.options).some((item) => item.value === topic)) {
+    const option = document.createElement("option");
+    option.value = topic;
+    option.textContent = topic;
+    topicSelect.appendChild(option);
+  }
+  if (topic) topicSelect.value = topic;
+
+  const audienceSelect = $("#audienceSelect");
+  if (job.audience && Array.from(audienceSelect.options).some((item) => item.value === job.audience)) {
+    audienceSelect.value = job.audience;
+  }
+
+  const languageSelect = $("#languageSelect");
+  if (job.language && Array.from(languageSelect.options).some((item) => item.value === job.language)) {
+    languageSelect.value = job.language;
+  }
+
+  const durationText =
+    job.duration === 0 || job.duration === "auto" || job.duration == null
+      ? "auto"
+      : String(job.duration);
+  const durationButton = Array.from($("#durationGroup").querySelectorAll("button")).find(
+    (item) => item.dataset.value === durationText
+  );
+  if (durationButton) {
+    durationButton.click();
+  } else {
+    state.duration = durationText === "auto" ? "auto" : Number(durationText);
+  }
+
+  const domain = currentDomain();
+  const aspectValue =
+    job.aspect === "9:16" || job.aspect === "16:9"
+      ? job.aspect
+      : domain && domain.default_aspect === "9:16"
+        ? "9:16"
+        : "16:9";
+  setAspect(aspectValue);
+
+  const resolutionSelect = $("#resolutionSelect");
+  const resolution = String(job.resolution || "720p").toLowerCase();
+  if (Array.from(resolutionSelect.options).some((item) => item.value === resolution)) {
+    resolutionSelect.value = resolution;
+  }
+
+  const fpsSelect = $("#fpsSelect");
+  const fps = String(job.fps || 30);
+  if (Array.from(fpsSelect.options).some((item) => item.value === fps)) {
+    fpsSelect.value = fps;
+  }
+
+  $("#titleInput").value = job.title || "";
+  $("#promptInput").value = job.prompt || "";
+  $("#jobForm").scrollIntoView({ behavior: "smooth", block: "start" });
+
+  let missing = 0;
+
+  if (job.material_name) {
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/material`);
+      if (response.ok) {
+        const blob = await response.blob();
+        if (token === state.restoreToken) {
+          selectFile(new File([blob], job.material_name, { type: blob.type || "application/octet-stream" }));
+        }
+      } else {
+        missing += 1;
+      }
+    } catch (error) {
+      missing += 1;
+    }
+  }
+
+  const screenshots = Array.isArray(job.screenshots) ? job.screenshots : [];
+  for (let index = 0; index < screenshots.length; index += 1) {
+    const meta = screenshots[index];
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/screenshot/${index}`);
+      if (!response.ok) {
+        missing += 1;
+        continue;
+      }
+      const blob = await response.blob();
+      if (token !== state.restoreToken) return;
+      const file = new File([blob], meta.name || `附件 ${index + 1}`, {
+        type: blob.type || "application/octet-stream",
+      });
+      const suffix = (file.name.split(".").pop() || "").toLowerCase();
+      state.screenshots.push({
+        file,
+        url: URL.createObjectURL(file),
+        note: meta.note || "",
+        kind: VIDEO_SUFFIXES.includes(suffix) ? "video" : "image",
+      });
+    } catch (error) {
+      missing += 1;
+    }
+  }
+  if (token !== state.restoreToken) return;
+  if (screenshots.length) renderScreenshots();
+
+  toast(
+    missing ? `数据已恢复，${missing} 个附件文件已丢失` : "已恢复任务数据到表单",
+    missing ? "error" : ""
+  );
 }
 
 /* ------------------------------------------------------------------ 任务详情 */
@@ -791,6 +966,10 @@ function renderJobs() {
 async function openJob(id, push = false) {
   closeStream();
   state.cancelling = false;
+  if (state.timelineFrame) {
+    cancelAnimationFrame(state.timelineFrame);
+    state.timelineFrame = 0;
+  }
   state.events.clear();
   state.lastRev = 0;
   state.replyFiles = [];
@@ -844,9 +1023,12 @@ function renderHeader(job) {
     domainLabel(job),
     topicLabel(job),
     labelOf(state.meta.audiences, job.audience),
-    `${job.duration} 秒`,
+    job.duration > 0 ? `${job.duration} 秒` : "时长自适应",
     labelOf(state.meta.languages, job.language),
   ];
+  if (job.aspect) chips.push(ASPECT_LABELS[job.aspect] || job.aspect);
+  if (job.resolution) chips.push(`${RESOLUTION_LABELS[job.resolution] || job.resolution} 分辨率`);
+  if (job.fps) chips.push(`${job.fps} FPS`);
   if (job.material_name) chips.push(`材料：${job.material_name}`);
   if (Array.isArray(job.screenshots) && job.screenshots.length) {
     const videoCount = job.screenshots.filter((item) => VIDEO_SUFFIXES.includes((item.kind || "").toLowerCase())).length;
@@ -900,6 +1082,14 @@ function renderStepper(job) {
   }).join("");
 }
 
+function scheduleTimelineRender() {
+  if (state.timelineFrame) return;
+  state.timelineFrame = requestAnimationFrame(() => {
+    state.timelineFrame = 0;
+    renderTimeline();
+  });
+}
+
 function renderTimeline() {
   const container = $("#timeline");
   const events = [...state.events.values()].sort((a, b) => (a.seq || 0) - (b.seq || 0));
@@ -936,13 +1126,20 @@ function eventHtml(event) {
 function renderResult(job) {
   const body = $("#resultBody");
   const meta = $("#resultMeta");
+  if (job.status !== "completed") delete body.dataset.videoSrc;
 
   if (job.status === "cancelled") {
     meta.textContent = "";
     body.innerHTML = `<div class="result-cancelled">
       <strong>任务已取消</strong>
-      本次生成已停止，可在左侧重新创建讲解视频。
-    </div>`;
+      本次生成已停止，可重新创建讲解视频，或直接重试本任务。
+    </div>
+    <div class="result-actions">
+      <button class="primary-btn small" id="retryJob" type="button">重试任务</button>
+    </div>
+    <p class="result-hint">重试会沿用原任务的标题、要求与已上传的材料重新生成，无需重新上传。</p>`;
+    const retryButton = $("#retryJob");
+    if (retryButton) retryButton.addEventListener("click", () => retryCurrentJob());
     return;
   }
 
@@ -965,8 +1162,13 @@ function renderResult(job) {
     meta.textContent = "MP4";
     if (job.video_name) {
       const source = `/media/${encodeURIComponent(job.id)}/${encodeURIComponent(job.video_name)}`;
+      if (body.dataset.videoSrc === source && body.querySelector("video")) {
+        return;
+      }
+      body.dataset.videoSrc = source;
+      const poster = `/media/${encodeURIComponent(job.id)}/poster.jpg`;
       body.innerHTML = `<div class="video-shell">
-          <video controls preload="metadata" src="${source}"></video>
+          <video controls preload="auto" playsinline poster="${poster}" src="${source}"></video>
           <button class="shell-exit" type="button">退出全屏</button>
         </div>
         <div class="result-actions">
@@ -1013,18 +1215,28 @@ function renderResultPrompt(job) {
   const input = $("#resultPromptInput");
   const editBtn = $("#editPrompt");
   const confirmBtn = $("#confirmPrompt");
+  const saveBtn = $("#savePrompt");
   const prompt = job.full_prompt || "";
   const awaiting = job.status === "running" && job.stage === "awaiting_confirm";
-  if (!awaiting) {
+  const retryable = job.status === "failed" || job.status === "cancelled";
+  if (!awaiting && !retryable) {
     state.editingPrompt = false;
     state.promptDraft = "";
   }
+  const canEdit = awaiting || (retryable && Boolean(prompt));
   card.classList.toggle("hidden", !prompt && !awaiting);
-  editBtn.classList.toggle("hidden", !awaiting);
-  confirmBtn.classList.toggle("hidden", !awaiting);
+  editBtn.classList.toggle("hidden", !canEdit);
+  saveBtn.classList.toggle("hidden", !(state.editingPrompt && canEdit));
+  saveBtn.disabled = state.savingPrompt;
+  saveBtn.textContent = state.savingPrompt ? "保存中…" : "仅保存";
+  confirmBtn.classList.toggle("hidden", !(awaiting || (retryable && state.editingPrompt)));
   editBtn.textContent = state.editingPrompt ? "取消编辑" : "编辑";
   confirmBtn.disabled = state.confirmingPrompt;
-  confirmBtn.textContent = state.confirmingPrompt ? "正在提交…" : "确认并发起请求";
+  confirmBtn.textContent = state.confirmingPrompt
+    ? "正在提交…"
+    : awaiting
+      ? "确认并发起请求"
+      : "保存并重试";
   if (state.editingPrompt) {
     text.classList.add("hidden");
     input.classList.remove("hidden");
@@ -1039,6 +1251,7 @@ function renderResultPrompt(job) {
 function bindPromptActions() {
   const editBtn = $("#editPrompt");
   const confirmBtn = $("#confirmPrompt");
+  const saveBtn = $("#savePrompt");
   const input = $("#resultPromptInput");
   if (editBtn) {
     editBtn.addEventListener("click", () => {
@@ -1062,14 +1275,55 @@ function bindPromptActions() {
   if (confirmBtn) {
     confirmBtn.addEventListener("click", confirmPromptAndSubmit);
   }
+  if (saveBtn) {
+    saveBtn.addEventListener("click", savePromptOnly);
+  }
+}
+
+async function savePromptOnly() {
+  const job = state.currentJob;
+  if (!job || state.savingPrompt) return;
+  const prompt = (state.editingPrompt ? state.promptDraft : job.full_prompt || "").trim();
+  if (!prompt) {
+    toast("Prompt 内容不能为空", "error");
+    return;
+  }
+  state.savingPrompt = true;
+  renderResultPrompt(job);
+  try {
+    const form = new FormData();
+    form.append("prompt", prompt);
+    const updated = await api(`/api/jobs/${encodeURIComponent(job.id)}/prompt`, {
+      method: "POST",
+      body: form,
+    });
+    state.editingPrompt = false;
+    state.promptDraft = "";
+    state.savingPrompt = false;
+    applyJob({ ...updated, full_prompt: updated.full_prompt || prompt });
+    toast("Prompt 已保存");
+  } catch (error) {
+    state.savingPrompt = false;
+    renderResultPrompt(state.currentJob || job);
+    toast(error.message, "error");
+  }
 }
 
 async function confirmPromptAndSubmit() {
   const job = state.currentJob;
-  if (!job || job.status !== "running" || job.stage !== "awaiting_confirm" || state.confirmingPrompt) return;
+  if (!job || state.confirmingPrompt) return;
+  const awaiting = job.status === "running" && job.stage === "awaiting_confirm";
+  const retryable = job.status === "failed" || job.status === "cancelled";
+  if (!awaiting && !retryable) return;
   const prompt = (state.editingPrompt ? state.promptDraft : job.full_prompt || "").trim();
   if (!prompt) {
     toast("Prompt 内容不能为空", "error");
+    return;
+  }
+  if (retryable) {
+    state.editingPrompt = false;
+    state.promptDraft = "";
+    await retryJobById(job.id, prompt);
     return;
   }
   state.confirmingPrompt = true;
@@ -1096,7 +1350,7 @@ async function confirmPromptAndSubmit() {
 
 async function retryCurrentJob() {
   const job = state.currentJob;
-  if (!job || job.status !== "failed" || state.retrying) return;
+  if (!job || (job.status !== "failed" && job.status !== "cancelled") || state.retrying) return;
   const button = $("#retryJob");
   if (button) {
     button.disabled = true;
@@ -1207,7 +1461,7 @@ function connectStream(id) {
     if (!payload || !payload.event_id) return;
     state.events.set(payload.event_id, payload);
     state.lastRev = Math.max(state.lastRev, Number(payload.rev) || 0);
-    renderTimeline();
+    scheduleTimelineRender();
   });
 
   source.addEventListener("done", (event) => {

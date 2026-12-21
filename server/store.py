@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     audience TEXT,
     duration INTEGER,
     language TEXT,
+    aspect TEXT,
+    resolution TEXT,
+    fps INTEGER,
     prompt TEXT,
     material_name TEXT,
     material_kind TEXT,
@@ -67,6 +70,9 @@ JOB_COLUMNS = (
     "audience",
     "duration",
     "language",
+    "aspect",
+    "resolution",
+    "fps",
     "prompt",
     "material_name",
     "material_kind",
@@ -115,6 +121,12 @@ def init() -> None:
             if "module" in columns:
                 _conn.execute("UPDATE jobs SET topic = module")
             _conn.execute("UPDATE jobs SET topic = 'GENERAL' WHERE topic IS NULL")
+        if "aspect" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN aspect TEXT")
+        if "resolution" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN resolution TEXT")
+        if "fps" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN fps INTEGER")
         if "screenshots" not in columns:
             _conn.execute("ALTER TABLE jobs ADD COLUMN screenshots TEXT")
         if "full_prompt" not in columns:
@@ -182,18 +194,30 @@ def get_job(job_id: str) -> dict[str, Any] | None:
     return _job_row_to_dict(row)
 
 
-def reset_job_for_retry(job_id: str) -> dict[str, Any] | None:
-    """重置失败任务以便在原任务记录上重新执行。"""
+def reset_job_for_retry(job_id: str, prompt: str | None = None) -> dict[str, Any] | None:
+    """重置失败或已取消的任务，以便在原任务记录上重新执行。
+
+    传入 prompt 时保留已上传的附件块并沿用指定 Prompt，否则清空后重新生成。
+    """
     now = now_iso()
     with _lock:
         _db().execute("DELETE FROM job_events WHERE job_id = ?", (job_id,))
-        _db().execute(
-            "UPDATE jobs SET session_id = NULL, status = 'queued', stage = 'queued', "
-            "stage_detail = '', waiting = 0, video_url = NULL, video_name = NULL, "
-            "video_path = NULL, error = NULL, full_prompt = NULL, prompt_blocks = NULL, updated_at = ? "
-            "WHERE id = ?",
-            (now, job_id),
-        )
+        if prompt:
+            _db().execute(
+                "UPDATE jobs SET session_id = NULL, status = 'queued', stage = 'queued', "
+                "stage_detail = '', waiting = 0, video_url = NULL, video_name = NULL, "
+                "video_path = NULL, error = NULL, full_prompt = ?, updated_at = ? "
+                "WHERE id = ?",
+                (prompt, now, job_id),
+            )
+        else:
+            _db().execute(
+                "UPDATE jobs SET session_id = NULL, status = 'queued', stage = 'queued', "
+                "stage_detail = '', waiting = 0, video_url = NULL, video_name = NULL, "
+                "video_path = NULL, error = NULL, full_prompt = NULL, prompt_blocks = NULL, updated_at = ? "
+                "WHERE id = ?",
+                (now, job_id),
+            )
         _db().commit()
     return get_job(job_id)
 
