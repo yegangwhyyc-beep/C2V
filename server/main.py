@@ -212,6 +212,10 @@ async def meta() -> dict[str, Any]:
         "languages": [
             {"value": key, "label": value} for key, value in prompts.LANGUAGES.items()
         ],
+        "styles": [
+            {"value": key, "label": item["label"]}
+            for key, item in prompts.STYLES.items()
+        ],
         "durations": [60, 90, 120, 180],
     }
 
@@ -228,6 +232,10 @@ async def create_job(
     aspect: str = Form(""),
     resolution: str = Form(""),
     fps: str = Form(""),
+    intro: str = Form(""),
+    usage_guide: str = Form(""),
+    tips: str = Form(""),
+    style: str = Form(""),
     material: UploadFile | None = File(None),
     screenshots: list[UploadFile] = File(default=[]),
     screenshot_notes: list[str] = Form(default=[]),
@@ -259,6 +267,10 @@ async def create_job(
     aspect = prompts.resolve_aspect(domain, aspect)
     resolution = prompts.resolve_resolution(resolution)
     fps = prompts.resolve_fps(fps)
+    intro = intro.strip()[:1000]
+    usage_guide = usage_guide.strip()[:2000]
+    tips = tips.strip()[:1000]
+    style = prompts.resolve_style(style)
 
     material_name = None
     material_kind = None
@@ -291,6 +303,10 @@ async def create_job(
         aspect=aspect,
         resolution=resolution,
         fps=fps,
+        intro=intro,
+        usage_guide=usage_guide,
+        tips=tips,
+        style=style,
         prompt=prompt.strip(),
         material_name=material_name,
         material_kind=material_kind,

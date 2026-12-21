@@ -96,6 +96,38 @@ DEFAULT_ASPECT = "16:9"
 DEFAULT_RESOLUTION = "720p"
 DEFAULT_FPS = 30
 
+STYLES = {
+    "standard": {
+        "label": "标准讲解",
+        "hint": "表达自然、重点清晰，兼顾信息密度与观看体验。",
+    },
+    "professional": {
+        "label": "专业严谨",
+        "hint": "用词准确、逻辑严谨，突出专业术语与规范表述。",
+    },
+    "lively": {
+        "label": "轻松活泼",
+        "hint": "语气亲切、节奏明快，适当使用口语化表达与生动比喻。",
+    },
+    "concise": {
+        "label": "简洁高效",
+        "hint": "直奔主题、减少铺垫，用最短时间讲清关键信息。",
+    },
+    "practical": {
+        "label": "实操演示",
+        "hint": "以操作步骤为主线，边演示边讲解，突出每一步的动作与反馈。",
+    },
+    "story": {
+        "label": "案例故事",
+        "hint": "用真实场景或案例串联知识点，通过问题引入与解决过程增强代入感。",
+    },
+    "interactive": {
+        "label": "互动问答",
+        "hint": "以提问与回答的方式推进内容，设置设问和自问自答，引导观众思考。",
+    },
+}
+DEFAULT_STYLE = "standard"
+
 SAP_GUIDANCE = """1. 只使用材料中出现的流程、事务代码（T-Code）、字段、单据类型和结论；材料未覆盖的内容不要臆造。
 2. 涉及 SAP 界面时，保留事务代码、字段名、按钮名的英文原文，并在旁白或字幕中用中文解释其含义。
 3. 严格按真实操作顺序组织：业务背景 → 进入路径 → 逐步操作 → 关键字段与校验 → 结果确认 → 常见错误与提示。
@@ -329,6 +361,11 @@ def resolve_fps(raw: Any) -> int:
     return value if value in FPS_OPTIONS else DEFAULT_FPS
 
 
+def resolve_style(code: str | None) -> str:
+    key = (code or "").strip().lower()
+    return key if key in STYLES else DEFAULT_STYLE
+
+
 def domain_options() -> list[dict]:
     """前端 /api/meta 使用的领域配置。"""
     options = []
@@ -401,7 +438,20 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
     aspect_key = resolve_aspect(domain_key, job.get("aspect"))
     resolution_key = resolve_resolution(job.get("resolution"))
     fps_value = resolve_fps(job.get("fps"))
+    style = STYLES[resolve_style(job.get("style"))]
     size = RESOLUTION_SIZES[(aspect_key, resolution_key)]
+
+    intro = (job.get("intro") or "").strip()
+    usage_guide = (job.get("usage_guide") or "").strip()
+    tips = (job.get("tips") or "").strip()
+    content_parts = []
+    if intro:
+        content_parts.append(f"【功能简介】\n{intro}")
+    if usage_guide:
+        content_parts.append(f"【使用方法】\n{usage_guide}")
+    if tips:
+        content_parts.append(f"【温馨提示】\n{tips}")
+    content_block = "\n\n".join(content_parts)
 
     return f"""你正在为{domain["product_noun"]}制作一条知识讲解视频，请完成脚本编写、画面设计与旁白配音。
 
@@ -411,10 +461,12 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
 【目标受众】{audience_label(audience)}
 {duration_line}
 【视频语言】{language_label(job.get("language", "zh"))}
+【讲解风格】{style["label"]}：{style["hint"]}
 【视频版式】{ASPECTS[aspect_key]}
 【分辨率】{size}（{RESOLUTIONS[resolution_key]}）
 【帧率】{fps_value} FPS
 
+{content_block}
 【讲解要求】
 {requirement}
 

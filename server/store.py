@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     aspect TEXT,
     resolution TEXT,
     fps INTEGER,
+    intro TEXT,
+    usage_guide TEXT,
+    tips TEXT,
+    style TEXT,
     prompt TEXT,
     material_name TEXT,
     material_kind TEXT,
@@ -73,6 +77,10 @@ JOB_COLUMNS = (
     "aspect",
     "resolution",
     "fps",
+    "intro",
+    "usage_guide",
+    "tips",
+    "style",
     "prompt",
     "material_name",
     "material_kind",
@@ -127,6 +135,14 @@ def init() -> None:
             _conn.execute("ALTER TABLE jobs ADD COLUMN resolution TEXT")
         if "fps" not in columns:
             _conn.execute("ALTER TABLE jobs ADD COLUMN fps INTEGER")
+        if "intro" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN intro TEXT")
+        if "usage_guide" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN usage_guide TEXT")
+        if "tips" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN tips TEXT")
+        if "style" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN style TEXT")
         if "screenshots" not in columns:
             _conn.execute("ALTER TABLE jobs ADD COLUMN screenshots TEXT")
         if "full_prompt" not in columns:

@@ -171,6 +171,15 @@ const FALLBACK_META = {
     { value: "zh", label: "中文" },
     { value: "en", label: "英文" },
   ],
+  styles: [
+    { value: "standard", label: "标准讲解" },
+    { value: "professional", label: "专业严谨" },
+    { value: "lively", label: "轻松活泼" },
+    { value: "concise", label: "简洁高效" },
+    { value: "practical", label: "实操演示" },
+    { value: "story", label: "案例故事" },
+    { value: "interactive", label: "互动问答" },
+  ],
 };
 
 const state = {
@@ -401,6 +410,7 @@ async function loadMeta() {
   fillSelect($("#domainSelect"), state.meta.domains, "sap");
   fillSelect($("#audienceSelect"), state.meta.audiences, "keyuser");
   fillSelect($("#languageSelect"), state.meta.languages, "zh");
+  fillSelect($("#styleSelect"), state.meta.styles || FALLBACK_META.styles, "standard");
   applyDomain();
 }
 
@@ -524,6 +534,10 @@ async function handleSubmit(event) {
   formData.append("aspect", state.aspect);
   formData.append("resolution", $("#resolutionSelect").value);
   formData.append("fps", $("#fpsSelect").value);
+  formData.append("style", $("#styleSelect").value);
+  formData.append("intro", $("#introInput").value.trim());
+  formData.append("usage_guide", $("#usageInput").value.trim());
+  formData.append("tips", $("#tipsInput").value.trim());
   if (state.selectedFile) formData.append("material", state.selectedFile);
   if ($("#domainSelect").value === "mobile") {
     state.screenshots.forEach((item) => {
@@ -539,6 +553,9 @@ async function handleSubmit(event) {
     toast("任务已创建，正在生成讲解视频");
     $("#titleInput").value = "";
     $("#promptInput").value = "";
+    $("#introInput").value = "";
+    $("#usageInput").value = "";
+    $("#tipsInput").value = "";
     clearFile();
     clearScreenshots();
     await loadJobs();
@@ -905,6 +922,19 @@ async function restoreJobToForm(jobId) {
     fpsSelect.value = fps;
   }
 
+  const styleSelect = $("#styleSelect");
+  if (
+    job.style &&
+    Array.from(styleSelect.options).some((item) => item.value === job.style)
+  ) {
+    styleSelect.value = job.style;
+  } else {
+    styleSelect.value = "standard";
+  }
+  $("#introInput").value = job.intro || "";
+  $("#usageInput").value = job.usage_guide || "";
+  $("#tipsInput").value = job.tips || "";
+
   $("#titleInput").value = job.title || "";
   $("#promptInput").value = job.prompt || "";
   $("#jobForm").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1026,6 +1056,10 @@ function renderHeader(job) {
     job.duration > 0 ? `${job.duration} 秒` : "时长自适应",
     labelOf(state.meta.languages, job.language),
   ];
+  if (job.style) {
+    const styleLabel = labelOf(state.meta.styles, job.style);
+    if (styleLabel) chips.push(styleLabel);
+  }
   if (job.aspect) chips.push(ASPECT_LABELS[job.aspect] || job.aspect);
   if (job.resolution) chips.push(`${RESOLUTION_LABELS[job.resolution] || job.resolution} 分辨率`);
   if (job.fps) chips.push(`${job.fps} FPS`);

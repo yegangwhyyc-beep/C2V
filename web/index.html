@@ -144,6 +144,29 @@
         </div>
 
         <label class="field">
+          <span class="field-label">讲解风格</span>
+          <select id="styleSelect" name="style"></select>
+        </label>
+
+        <label class="field">
+          <span class="field-label">功能简介 <em class="muted">可选</em></span>
+          <textarea id="introInput" name="intro" rows="2" maxlength="1000"
+                    placeholder="简要介绍产品/功能是什么、能解决什么问题。"></textarea>
+        </label>
+
+        <label class="field">
+          <span class="field-label">使用方法 <em class="muted">可选</em></span>
+          <textarea id="usageInput" name="usage_guide" rows="3" maxlength="2000"
+                    placeholder="按步骤描述如何使用，例如：1. 打开设置… 2. 点击…"></textarea>
+        </label>
+
+        <label class="field">
+          <span class="field-label">温馨提示 <em class="muted">可选</em></span>
+          <textarea id="tipsInput" name="tips" rows="2" maxlength="1000"
+                    placeholder="需要提醒用户的注意事项、限制条件或适用版本。"></textarea>
+        </label>
+
+        <label class="field">
           <span class="field-label">讲解要求 <em class="muted">可选</em></span>
           <textarea id="promptInput" rows="4" maxlength="2000"
                     placeholder="例如：讲清产品的操作步骤、关键参数和注意事项。"></textarea>
