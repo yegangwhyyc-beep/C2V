@@ -173,7 +173,7 @@ button {
   margin: 0 auto;
   padding: 24px 26px 48px;
   display: grid;
-  grid-template-columns: 376px minmax(0, 1fr);
+  grid-template-columns: 396px minmax(0, 1fr);
   gap: 22px;
   align-items: start;
 }
@@ -819,10 +819,9 @@ video.screenshot-thumb {
 
 .job-item-time {
   font-size: 10px;
+  line-height: 1.4;
   color: #a4b3c4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .job-like-btn {
@@ -2027,7 +2026,7 @@ body.video-fs-open {
 
 @media (max-width: 1180px) {
   .layout {
-    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-columns: 360px minmax(0, 1fr);
   }
 
   .job-grid {
