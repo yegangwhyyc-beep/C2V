@@ -343,6 +343,15 @@ async def cancel_job(job_id: str) -> dict[str, Any]:
     return updated or job
 
 
+@app.post("/api/jobs/{job_id}/like")
+async def like_job(job_id: str, liked: bool = Form(False)) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    updated = store.update_job(job_id, liked=1 if liked else 0)
+    return updated or job
+
+
 @app.post("/api/jobs/{job_id}/retry")
 async def retry_job(job_id: str, prompt: str = Form("")) -> dict[str, Any]:
     job = store.get_job(job_id)

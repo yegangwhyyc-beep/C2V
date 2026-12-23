@@ -817,6 +817,34 @@ video.screenshot-thumb {
   white-space: nowrap;
 }
 
+.job-item-time {
+  font-size: 10px;
+  color: #a4b3c4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-like-btn {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: #b7c5d5;
+  font-size: 15px;
+  line-height: 1;
+  padding: 4px 2px;
+  transition: all 0.14s ease;
+}
+
+.job-like-btn:hover {
+  color: #f05a72;
+  transform: scale(1.12);
+}
+
+.job-like-btn.liked {
+  color: #e0384f;
+}
+
 .job-item-stage {
   font-size: 10.5px;
   color: #7d93a9;

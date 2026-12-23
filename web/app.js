@@ -198,6 +198,7 @@ const state = {
   aspect: "16:9",
   submitting: false,
   cancelling: false,
+  liking: null,
   retrying: false,
   restoreToken: 0,
   editingPrompt: false,
@@ -495,6 +496,19 @@ function fmtElapsed(startIso, endIso) {
   const seconds = Math.max(0, Math.floor((end - start) / 1000));
   const minutes = Math.floor(seconds / 60);
   return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function fmtDuration(startIso, endIso) {
+  const start = new Date(startIso).getTime();
+  if (Number.isNaN(start)) return "";
+  const end = endIso ? new Date(endIso).getTime() : Date.now();
+  if (Number.isNaN(end)) return "";
+  const total = Math.max(0, Math.floor((end - start) / 1000));
+  if (total < 60) return `${total}秒`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}分${String(total % 60).padStart(2, "0")}秒`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}小时${String(minutes % 60).padStart(2, "0")}分`;
 }
 
 function statusText(job) {
@@ -990,10 +1004,40 @@ function bindJobList() {
       restoreJobToForm(generateButton.dataset.generate);
       return;
     }
+    const likeButton = event.target.closest(".job-like-btn");
+    if (likeButton) {
+      toggleJobLike(likeButton.dataset.like);
+      return;
+    }
     const item = event.target.closest(".job-item");
     if (item) openJob(item.dataset.id, true);
   });
   $("#refreshJobs").addEventListener("click", loadJobs);
+}
+
+async function toggleJobLike(jobId) {
+  const job = state.jobs.find((item) => item.id === jobId);
+  if (!job || state.liking) return;
+  const next = !job.liked;
+  state.liking = jobId;
+  try {
+    const form = new FormData();
+    form.append("liked", next ? "1" : "0");
+    const updated = await api(`/api/jobs/${encodeURIComponent(jobId)}/like`, {
+      method: "POST",
+      body: form,
+    });
+    job.liked = updated && updated.liked ? 1 : 0;
+    if (state.currentJob && state.currentJob.id === jobId) {
+      state.currentJob.liked = job.liked;
+    }
+    renderJobs();
+    toast(job.liked ? "已标记为喜欢" : "已取消喜欢");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    state.liking = null;
+  }
 }
 
 async function retryJobById(jobId, prompt = "") {
@@ -1027,11 +1071,15 @@ function renderJobs() {
     .map((job) => {
       const active = state.currentJob && state.currentJob.id === job.id ? " active" : "";
       const ended = ["completed", "failed", "cancelled"].includes(job.status);
-      const timeText = ended ? job.updated_at || job.created_at : job.created_at;
-      const meta = [domainLabel(job), topicLabel(job), fmtDateTime(timeText)]
+      const meta = [domainLabel(job), topicLabel(job)]
         .filter(Boolean)
         .map(esc)
         .join(" · ");
+      const finishedAt = job.finished_at || job.updated_at || job.created_at;
+      const timeText = ended
+        ? `完成 ${fmtDateTime(finishedAt)} · 总耗时 ${fmtDuration(job.created_at, finishedAt)}`
+        : `开始 ${fmtDateTime(job.created_at)} · 已耗时 ${fmtDuration(job.created_at)}`;
+      const liked = Boolean(job.liked);
       return `<div class="job-entry${active ? " active" : ""}">
         <div class="job-entry-row">
           <button class="job-item${active}" data-id="${escAttr(job.id)}" type="button">
@@ -1039,9 +1087,13 @@ function renderJobs() {
             <span class="job-item-main">
               <span class="job-item-title">${esc(job.title)}</span>
               <span class="job-item-meta">${meta}</span>
+              <span class="job-item-time" title="${escAttr(timeText)}">${esc(timeText)}</span>
             </span>
             <span class="job-item-stage">${esc(statusText(job))}</span>
           </button>
+          <button class="job-like-btn${liked ? " liked" : ""}" data-like="${escAttr(job.id)}" type="button"
+                  aria-pressed="${liked ? "true" : "false"}" aria-label="${liked ? "取消喜欢" : "喜欢"}"
+                  title="${liked ? "取消喜欢" : "喜欢"}">${liked ? "♥" : "♡"}</button>
           <button class="job-generate-btn" data-generate="${escAttr(job.id)}" type="button">重新生成</button>
         </div>
         ${job.status === "failed" || job.status === "cancelled" ? `<button class="job-retry-btn" data-retry="${escAttr(job.id)}" type="button">重试任务</button>` : ""}

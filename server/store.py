@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     video_name TEXT,
     video_path TEXT,
     error TEXT,
+    finished_at TEXT,
+    liked INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -96,9 +98,13 @@ JOB_COLUMNS = (
     "video_name",
     "video_path",
     "error",
+    "finished_at",
+    "liked",
     "created_at",
     "updated_at",
 )
+
+TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 
 
 def now_iso() -> str:
@@ -149,6 +155,18 @@ def init() -> None:
             _conn.execute("ALTER TABLE jobs ADD COLUMN full_prompt TEXT")
         if "prompt_blocks" not in columns:
             _conn.execute("ALTER TABLE jobs ADD COLUMN prompt_blocks TEXT")
+        if "finished_at" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN finished_at TEXT")
+            placeholders = ", ".join("?" for _ in TERMINAL_STATUSES)
+            _conn.execute(
+                f"UPDATE jobs SET finished_at = updated_at "
+                f"WHERE finished_at IS NULL AND status IN ({placeholders})",
+                TERMINAL_STATUSES,
+            )
+        if "liked" not in columns:
+            _conn.execute(
+                "ALTER TABLE jobs ADD COLUMN liked INTEGER NOT NULL DEFAULT 0"
+            )
         _conn.commit()
 
 
@@ -190,6 +208,7 @@ def create_job(**fields: Any) -> dict[str, Any]:
         stage=fields.get("stage") or "queued",
         stage_detail=fields.get("stage_detail") or "",
         waiting=fields.get("waiting") or 0,
+        liked=fields.get("liked") or 0,
         created_at=now,
         updated_at=now,
     )
@@ -222,7 +241,7 @@ def reset_job_for_retry(job_id: str, prompt: str | None = None) -> dict[str, Any
             _db().execute(
                 "UPDATE jobs SET session_id = NULL, status = 'queued', stage = 'queued', "
                 "stage_detail = '', waiting = 0, video_url = NULL, video_name = NULL, "
-                "video_path = NULL, error = NULL, full_prompt = ?, updated_at = ? "
+                "video_path = NULL, error = NULL, finished_at = NULL, full_prompt = ?, updated_at = ? "
                 "WHERE id = ?",
                 (prompt, now, job_id),
             )
@@ -230,7 +249,7 @@ def reset_job_for_retry(job_id: str, prompt: str | None = None) -> dict[str, Any
             _db().execute(
                 "UPDATE jobs SET session_id = NULL, status = 'queued', stage = 'queued', "
                 "stage_detail = '', waiting = 0, video_url = NULL, video_name = NULL, "
-                "video_path = NULL, error = NULL, full_prompt = NULL, prompt_blocks = NULL, updated_at = ? "
+                "video_path = NULL, error = NULL, finished_at = NULL, full_prompt = NULL, prompt_blocks = NULL, updated_at = ? "
                 "WHERE id = ?",
                 (now, job_id),
             )
@@ -259,7 +278,14 @@ def update_job(job_id: str, **fields: Any) -> dict[str, Any] | None:
     updates = {key: value for key, value in fields.items() if key in allowed}
     if not updates:
         return get_job(job_id)
-    updates["updated_at"] = now_iso()
+    now = now_iso()
+    if updates.get("status") in TERMINAL_STATUSES:
+        current = get_job(job_id)
+        if current and not current.get("finished_at"):
+            updates.setdefault("finished_at", now)
+    elif "status" in updates:
+        updates.setdefault("finished_at", None)
+    updates["updated_at"] = now
     assignments = ", ".join(f"{key} = ?" for key in updates)
     with _lock:
         _db().execute(
