@@ -226,7 +226,7 @@ async def create_job(
     prompt: str = Form(""),
     domain: str = Form("sap"),
     topic: str = Form("GENERAL"),
-    audience: str = Form("keyuser"),
+    audience: str = Form(prompts.DEFAULT_AUDIENCE),
     duration: str = Form("90"),
     language: str = Form("zh"),
     aspect: str = Form(""),
@@ -252,7 +252,7 @@ async def create_job(
         raise HTTPException(status_code=400, detail="标题过长，请控制在 255 字节以内")
     domain, topic = prompts.resolve(domain, topic)
     if audience not in prompts.AUDIENCES:
-        audience = "keyuser"
+        audience = prompts.DEFAULT_AUDIENCE
     if language not in prompts.LANGUAGES:
         language = "zh"
     duration_raw = str(duration).strip().lower()

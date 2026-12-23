@@ -127,7 +127,6 @@ const FALLBACK_META = {
       value: "mobile",
       label: "手机功能说明",
       default_topic: "GENERAL",
-      default_audience: "consumer",
       default_aspect: "9:16",
       title_hint: "例如：AI 消除路人怎么用（拍照新功能）",
       prompt_hint: "例如：讲清入口在哪、每一步点哪里、效果前后对比和适用机型。",
@@ -602,7 +601,7 @@ async function loadMeta() {
     state.meta = FALLBACK_META;
   }
   fillSelect($("#domainSelect"), state.meta.domains, "sap");
-  fillSelect($("#audienceSelect"), state.meta.audiences, "keyuser");
+  fillSelect($("#audienceSelect"), state.meta.audiences);
   fillSelect($("#languageSelect"), state.meta.languages, "zh");
   fillSelect($("#styleSelect"), state.meta.styles || FALLBACK_META.styles, "standard");
   applyDomain();
@@ -617,9 +616,13 @@ function applyDomain() {
   const domain = currentDomain();
   if (!domain) return;
   fillSelect($("#topicSelect"), domain.topics, domain.default_topic);
-  if (domain.default_audience) {
-    $("#audienceSelect").value = domain.default_audience;
-  }
+  const audiences = state.meta.audiences || [];
+  const preferredAudience = domain.default_audience;
+  const hasPreferredAudience = preferredAudience
+    && audiences.some((item) => item.value === preferredAudience);
+  $("#audienceSelect").value = hasPreferredAudience
+    ? preferredAudience
+    : (audiences[0] ? audiences[0].value : "");
   $("#titleInput").placeholder = domain.title_hint || "例如：产品标准操作流程讲解";
   $("#promptInput").placeholder = domain.prompt_hint || "例如：讲清产品的操作步骤、关键参数和注意事项。";
   renderPresets(domain.presets);

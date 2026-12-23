@@ -318,7 +318,7 @@ async def prepare_material(
             label = f"图{image_index}：{shot_name}"
             shot_items.append((shot_path, shot_name))
         if note:
-            label += f"（说明：{note}）"
+            label += f"（步骤{index}：{note}）"
         label_lines.append(f"【{label}】")
     if shot_items or video_items:
         # 所有附件的编号与说明合并为一个文本块，避免内容块总数超过上游 20 个上限

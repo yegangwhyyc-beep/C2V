@@ -63,6 +63,7 @@ AUDIENCES = {
     "consultant": "产品实施顾问与内部顾问",
     "clerk": "门店导购与客服人员，需要向顾客快速演示功能",
 }
+DEFAULT_AUDIENCE = next(iter(AUDIENCES))
 
 LANGUAGES = {
     "zh": "中文",
@@ -126,24 +127,6 @@ STYLES = {
 }
 DEFAULT_STYLE = "standard"
 
-SAP_GUIDANCE = """1. 只使用材料中出现的流程、事务代码（T-Code）、字段、单据类型和结论；材料未覆盖的内容不要臆造。
-2. 涉及 SAP 界面时，保留事务代码、字段名、按钮名的英文原文，并在旁白或字幕中用中文解释其含义。
-3. 严格按真实操作顺序组织：业务背景 → 进入路径 → 逐步操作 → 关键字段与校验 → 结果确认 → 常见错误与提示。
-4. 同一术语全片保持一致；数字、单位、组织层级、单据类型必须与材料一致。
-5. 旁白与字幕内容一致，语速适中，适合企业培训场景。"""
-
-GENERIC_GUIDANCE = """1. 只使用材料中出现的操作步骤、产品/功能名称、参数、规格和安全要求；材料未覆盖的内容不要臆造。
-2. 涉及设备面板、按钮、菜单或指示灯时，保留产品上的原文标识，并在旁白或字幕中用中文解释其含义。
-3. 严格按真实使用顺序组织：使用场景与准备 → 操作/使用步骤 → 参数与状态确认 → 安全注意事项 → 常见问题与处理。
-4. 同一术语全片保持一致；型号、数字、单位、参数范围必须与材料一致。
-5. 旁白与字幕内容一致，语速适中，适合产品培训场景。"""
-
-MOBILE_GUIDANCE = """1. 只使用材料、截图或功能视频中出现的功能名称、入口路径（如「设置 > 隐私 > 权限管理」）、菜单/按钮原文、适用机型和系统版本；未出现的信息不要臆造。
-2. 每一步必须包含三要素：入口路径、点击位置、预期界面反馈；步骤顺序与截图/视频上传顺序或材料描述保持一致。
-3. 涉及手机界面时保留界面上的原文名称，并在旁白或字幕中用中文解释其作用。
-4. 开场说明前置条件（机型、系统版本、是否需要登录/联网/授权权限）。
-5. 面向普通手机用户，语言口语化、短句、节奏快，避免内部术语；同一名称全片保持一致。"""
-
 DEFAULT_NARRATIVE = """- 开场：用一句话说明这条视频解决什么业务问题。
 - 主体：分步骤演示，每一步讲清「做什么、为什么、注意什么」。
 - 结尾：总结关键步骤清单，并给出 1–2 条实务提醒。"""
@@ -187,7 +170,6 @@ DOMAINS = {
         ],
         "topics": SAP_TOPICS,
         "default_topic": "GENERAL",
-        "guidance": SAP_GUIDANCE,
         "no_material_hint": "【材料】本次没有上传材料，请基于 SAP 标准业务流程与通用最佳实践组织内容；不确定的信息不要臆造。",
     },
     "vehicle": {
@@ -211,7 +193,6 @@ DOMAINS = {
         ],
         "topics": VEHICLE_TOPICS,
         "default_topic": "GENERAL",
-        "guidance": GENERIC_GUIDANCE,
         "no_material_hint": "【材料】本次没有上传材料，请基于汽车行业的通用操作规范与最佳实践组织内容；不确定的信息不要臆造。",
     },
     "medical": {
@@ -235,7 +216,6 @@ DOMAINS = {
         ],
         "topics": MEDICAL_TOPICS,
         "default_topic": "GENERAL",
-        "guidance": GENERIC_GUIDANCE,
         "no_material_hint": "【材料】本次没有上传材料，请基于医疗器械的通用操作规范与安全要求组织内容；不确定的信息不要臆造。",
     },
     "fire": {
@@ -259,7 +239,6 @@ DOMAINS = {
         ],
         "topics": FIRE_TOPICS,
         "default_topic": "GENERAL",
-        "guidance": GENERIC_GUIDANCE,
         "no_material_hint": "【材料】本次没有上传材料，请基于消防设备的通用操作规范与安全要求组织内容；不确定的信息不要臆造。",
     },
     "mobile": {
@@ -267,7 +246,6 @@ DOMAINS = {
         "product_noun": "手机",
         "title_hint": "例如：AI 消除路人怎么用（拍照新功能）",
         "prompt_hint": "例如：讲清入口在哪、每一步点哪里、效果前后对比和适用机型。",
-        "default_audience": "consumer",
         "default_aspect": "9:16",
         "presets": [
             {
@@ -285,7 +263,6 @@ DOMAINS = {
         ],
         "topics": MOBILE_TOPICS,
         "default_topic": "GENERAL",
-        "guidance": MOBILE_GUIDANCE,
         "narrative": MOBILE_NARRATIVE,
         "visual": MOBILE_VISUAL,
         "no_material_hint": "【材料】本次没有上传讲解材料、功能截图或功能视频，请基于该功能的通用操作路径组织内容；不确定的入口、菜单名称和适用机型不要臆造，并在旁白或字幕中提醒「具体入口以实际机型和系统版本为准」。",
@@ -307,7 +284,6 @@ DOMAINS = {
         ],
         "topics": GENERIC_TOPICS,
         "default_topic": "GENERAL",
-        "guidance": GENERIC_GUIDANCE,
         "no_material_hint": "【材料】本次没有上传材料，请基于该产品的通用操作规范与最佳实践组织内容；不确定的信息不要臆造。",
     },
 }
@@ -329,7 +305,7 @@ def topic_label(domain_code: str | None, topic_code: str | None) -> str:
 
 
 def audience_label(code: str) -> str:
-    return AUDIENCES.get(code, AUDIENCES["keyuser"])
+    return AUDIENCES.get(code, AUDIENCES[DEFAULT_AUDIENCE])
 
 
 def language_label(code: str) -> str:
@@ -375,7 +351,7 @@ def domain_options() -> list[dict]:
                 "prompt_hint": domain["prompt_hint"],
                 "presets": domain["presets"],
                 "default_topic": domain["default_topic"],
-                "default_audience": domain.get("default_audience", "keyuser"),
+                "default_audience": domain.get("default_audience", DEFAULT_AUDIENCE),
                 "default_aspect": domain.get("default_aspect", DEFAULT_ASPECT),
                 "topics": [
                     {"value": topic_key, "label": label}
@@ -431,7 +407,7 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
 
     narrative = domain.get("narrative") or DEFAULT_NARRATIVE
     visual = domain.get("visual") or DEFAULT_VISUAL
-    audience = job.get("audience") or domain.get("default_audience", "keyuser")
+    audience = job.get("audience") or domain.get("default_audience", DEFAULT_AUDIENCE)
     aspect_key = resolve_aspect(domain_key, job.get("aspect"))
     resolution_key = resolve_resolution(job.get("resolution"))
     fps_value = resolve_fps(job.get("fps"))
@@ -449,6 +425,8 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
     if tips:
         content_parts.append(f"【温馨提示】\n{tips}")
     content_block = "\n\n".join(content_parts)
+    if content_block:
+        content_block += "\n"
 
     return f"""你正在为{domain["product_noun"]}制作一条知识讲解视频，请完成脚本编写、画面设计与旁白配音。
 
@@ -464,9 +442,6 @@ def build_instruction(job: dict, has_material: bool, material_is_file: bool) -> 
 {content_block}
 【讲解要求】
 {requirement}
-
-【专业度要求】
-{domain["guidance"]}
 
 【叙事结构】
 {narrative}
