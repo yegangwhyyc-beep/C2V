@@ -258,6 +258,11 @@ function escAttr(value) {
   return esc(value).replace(/`/g, "&#96;");
 }
 
+function isImageUrl(url) {
+  const path = String(url ?? "").split(/[?#]/)[0].toLowerCase();
+  return /\.(png|jpe?g|webp|gif|bmp|svg|heic|heif)$/.test(path);
+}
+
 /* ------------------------------------------------------------------ Markdown 渲染 */
 
 const MD_TOKEN = "\u0001";
@@ -303,6 +308,9 @@ function mdInline(raw) {
   text = text.replace(/https?:\/\/[^\s\u0001]+/g, (match) => {
     const trimmed = match.replace(/[.,;:!?)\]]+$/, "");
     const trailing = match.slice(trimmed.length);
+    if (isImageUrl(trimmed)) {
+      return `${stash(`<img class="md-image" src="${trimmed}" alt="图片" loading="lazy" />`)}${trailing}`;
+    }
     return `${stash(`<a href="${trimmed}" target="_blank" rel="noopener noreferrer">${trimmed}</a>`)}${trailing}`;
   });
 

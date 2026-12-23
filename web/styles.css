@@ -1249,7 +1249,7 @@ video.screenshot-thumb {
 
 .job-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 372px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   align-items: start;
 }
@@ -1502,8 +1502,11 @@ video.screenshot-thumb {
 }
 
 .tl-text img {
+  display: block;
   max-width: 100%;
+  margin: 6px 0;
   border-radius: 6px;
+  border: 1px solid #dde6f0;
 }
 
 .tl-item.kind-error .tl-text code {
@@ -1556,8 +1559,6 @@ video.screenshot-thumb {
   display: flex;
   flex-direction: column;
   gap: 18px;
-  position: sticky;
-  top: 22px;
 }
 
 .result-card {
