@@ -301,6 +301,68 @@ def _attach_story_transitions(scenes: list[dict], transitions: list[dict]) -> No
                 action["target_label"] = item.get("target_label") or ""
 
 
+def _complete_transition_actions(
+    scenes: list[dict], facts: list[dict], transitions: list[dict]
+) -> None:
+    """当操作句唯一且控件已定位时，补齐 Planner 漏掉的 before→after 动作。"""
+    fact_by_asset = {fact["asset_id"]: fact for fact in facts}
+    action_pattern = re.compile(r"轻点|点击|点按|按住|选择|选取|切换")
+    for scene in scenes:
+        if scene.get("actions_locked"):
+            continue
+        assets = list(scene.get("asset_ids") or [])
+        existing = {
+            action.get("transition_id") for action in scene.get("actions") or []
+        }
+        eligible = []
+        for item in transitions:
+            if item["transition_id"] in existing:
+                continue
+            if item["before_asset_id"] not in assets or item["after_asset_id"] not in assets:
+                continue
+            if item.get("relation_source") == "upload_order":
+                continue
+            if item.get("relation_source") == "visual_comparison" and item.get("confidence", 0) < 0.55:
+                continue
+            control = _find_control(
+                fact_by_asset[item["before_asset_id"]], item.get("target_label") or ""
+            )
+            if control and control.get("bbox_normalized"):
+                eligible.append((item, control))
+        if len(eligible) != 1:
+            continue
+        narration = scene.get("narration") or ""
+        sentences = [value.strip() for value in _SENTENCE_RE.findall(narration) if value.strip()]
+        action_indexes = [
+            index for index, sentence in enumerate(sentences) if action_pattern.search(sentence)
+        ]
+        if len(action_indexes) != 1:
+            continue
+        item, control = eligible[0]
+        action_index = action_indexes[0]
+        result_index = min(action_index + 1, len(sentences) - 1)
+        scene.setdefault("actions", []).append(
+            {
+                "type": "tap",
+                "asset_id": item["before_asset_id"],
+                "target_label": control["label"],
+                "narration_anchor": sentences[action_index],
+                "transition_id": item["transition_id"],
+                "result_asset_id": item["after_asset_id"],
+                "result_narration_anchor": sentences[result_index],
+            }
+        )
+
+
+def _prepare_story(
+    scenes: list[dict], facts: list[dict], transitions: list[dict]
+) -> None:
+    _attach_story_transitions(scenes, transitions)
+    _enforce_story_consistency(scenes, facts, transitions)
+    _complete_transition_actions(scenes, facts, transitions)
+    _validate_scene_evidence(scenes, facts, transitions)
+
+
 def _enforce_story_consistency(
     scenes: list[dict], facts: list[dict], transitions: list[dict]
 ) -> None:
@@ -636,9 +698,7 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
         if config.SELF_LLM_MODEL:
             progress("模型分镜不可用，改用本地确定性规划", f"Planner：{exc}；已切换本地规划")
         scenes = _local_plan(job, facts)
-    _attach_story_transitions(scenes, transitions)
-    _enforce_story_consistency(scenes, facts, transitions)
-    _validate_scene_evidence(scenes, facts, transitions)
+    _prepare_story(scenes, facts, transitions)
 
     has_tts = bool(
         config.SELF_TTS_MODEL or config.SELF_TTS_COMMAND or shutil.which("say")
@@ -652,6 +712,24 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
             progress(f"正在合成旁白 {index}/{len(scenes)}…", f"TTS：{engine} 正在合成第 {index} 段旁白")
         await _set_scene_audio(scene, job, run_dir, index, has_tts)
 
+    return await _finish_generation(
+        job, scenes, perception_document, run_dir, progress, planner, has_tts
+    )
+
+
+async def _finish_generation(
+    job: dict,
+    scenes: list[dict],
+    perception_document: dict,
+    run_dir: Path,
+    progress: Progress,
+    planner: str,
+    has_tts: bool,
+    source_storyboard_path: str = "",
+) -> dict[str, Any]:
+    """统一执行时间轴编译、视觉复检、故事板落盘和成片合成。"""
+    facts = perception_document["facts"]
+    transitions = perception_document["transitions"]
     _scale_to_target(scenes, int(job.get("duration") or 0), has_tts)
     timeline_stats = _build_visual_timeline(scenes, facts)
     visual_report, timeline_stats = await _review_and_correct(
@@ -659,22 +737,21 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
     )
     visual_quality_path = run_dir / "visual_quality.json"
     storyboard_path = run_dir / "storyboard.json"
+    storyboard = {
+        "title": job.get("title"), "planner": planner,
+        "material_facts_path": str(run_dir / "material_facts.json"),
+        "visual_quality_path": str(visual_quality_path),
+        "visual_quality_status": visual_report["status"],
+        "fact_count": len(facts), "transition_count": len(transitions),
+        "story_perception_status": perception_document["story_perception_status"],
+        "story_transitions": transitions,
+        "timing_confidence": "estimated",
+        **timeline_stats, "scenes": scenes,
+    }
+    if source_storyboard_path:
+        storyboard["source_storyboard_path"] = source_storyboard_path
     storyboard_path.write_text(
-        json.dumps(
-            {
-                "title": job.get("title"), "planner": planner,
-                "material_facts_path": str(run_dir / "material_facts.json"),
-                "visual_quality_path": str(visual_quality_path),
-                "visual_quality_status": visual_report["status"],
-                "fact_count": len(facts), "transition_count": len(transitions),
-                "story_perception_status": perception_document["story_perception_status"],
-                "story_transitions": transitions,
-                "timing_confidence": "estimated",
-                **timeline_stats, "scenes": scenes,
-            },
-            ensure_ascii=False, indent=2,
-        ),
-        encoding="utf-8",
+        json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     destination = config.VIDEO_DIR / f"{job['id']}.mp4"
     progress("正在逐镜渲染并合成 MP4…", f"Renderer：{len(scenes)} 个分镜已进入确定性模板渲染")
@@ -682,7 +759,7 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
         self_render.compose_video, scenes, job, run_dir, destination, progress
     )
     progress("成片通过分辨率、时长与完整解码校验", "QA：ffprobe 与 FFmpeg 完整解码检查通过")
-    return {
+    result = {
         **info,
         "scene_count": len(scenes),
         "fact_count": len(facts),
@@ -701,8 +778,68 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
         },
         "planner": planner,
         "storyboard_path": str(storyboard_path),
+        "video_path": str(destination),
         "narration": has_tts,
     }
+    if source_storyboard_path:
+        result["source_storyboard_path"] = source_storyboard_path
+    return result
+
+
+async def regenerate_from_storyboard(
+    job: dict, source_storyboard_path: str | Path, progress: Progress
+) -> dict[str, Any]:
+    """复用已验证分镜和旁白，重新补全证据动作、复检并渲染，不依赖临时脚本。"""
+    source_path = Path(source_storyboard_path).expanduser().resolve()
+    source = json.loads(source_path.read_text(encoding="utf-8"))
+    facts_path = Path(source["material_facts_path"])
+    if not facts_path.is_absolute():
+        facts_path = (source_path.parent / facts_path).resolve()
+    perception_document = copy.deepcopy(
+        json.loads(facts_path.read_text(encoding="utf-8"))
+    )
+    perception_document.setdefault(
+        "story_perception_status", source.get("story_perception_status") or "note_and_order_only"
+    )
+    scenes = copy.deepcopy(source["scenes"])
+    facts = perception_document["facts"]
+    transitions = perception_document["transitions"]
+    original_narrations = [scene.get("narration") or "" for scene in scenes]
+
+    progress("正在复用已验证分镜并核对跨图操作目标…", f"Resume：{source_path}")
+    await perception.repair_transition_targets(facts, transitions, progress)
+    _prepare_story(scenes, facts, transitions)
+
+    run_dir = config.SELF_WORK_DIR / job["id"] / uuid.uuid4().hex[:10]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    tts_available = bool(
+        config.SELF_TTS_MODEL or config.SELF_TTS_COMMAND or shutil.which("say")
+        or shutil.which("espeak-ng") or shutil.which("espeak")
+    )
+    for index, scene in enumerate(scenes, start=1):
+        old_audio = scene.get("audio_path")
+        if not old_audio:
+            continue
+        audio_path = Path(old_audio)
+        if not audio_path.is_file():
+            raise SelfAgentError(f"复用分镜的旁白文件不存在：{audio_path}")
+        if (scene.get("narration") or "") == original_narrations[index - 1]:
+            destination = run_dir / audio_path.name
+            shutil.copy2(audio_path, destination)
+            scene["audio_path"] = str(destination)
+        else:
+            progress(f"第 {index} 镜旁白已校正，正在重新配音…", "Resume：拒绝复用旧旁白音频")
+            await _set_scene_audio(scene, job, run_dir, index, tts_available)
+
+    facts_destination = run_dir / "material_facts.json"
+    facts_destination.write_text(
+        json.dumps(perception_document, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    has_tts = any(scene.get("audio_path") for scene in scenes)
+    return await _finish_generation(
+        job, scenes, perception_document, run_dir, progress,
+        source.get("planner") or "local", has_tts, str(source_path),
+    )
 
 
 def _apply_visual_repairs(
@@ -801,9 +938,7 @@ async def _review_and_correct(
         try:
             candidate, corrections = _apply_visual_repairs(scenes, first["reviews"], facts)
             if corrections:
-                _attach_story_transitions(candidate, transitions)
-                _enforce_story_consistency(candidate, facts, transitions)
-                _validate_scene_evidence(candidate, facts, transitions)
+                _prepare_story(candidate, facts, transitions)
                 for index, candidate_scene in enumerate(candidate, start=1):
                     original_narration = original_narrations[index - 1]
                     if (candidate_scene.get("narration") or "") == original_narration:

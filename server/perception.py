@@ -325,6 +325,51 @@ async def _perceive_transitions(facts: list[dict]) -> list[dict]:
     return _validated_transitions(_json_object(str(raw)).get("transitions"), facts)
 
 
+async def repair_transition_targets(
+    facts: list[dict], transitions: list[dict], progress: Progress
+) -> int:
+    """对备注明确、但单图感知漏定位的操作目标再做一次联合核验。"""
+    action_pattern = re.compile(r"点击|轻点|点按|按住|选择|选取|切换")
+    missing = [
+        item for item in transitions
+        if not item.get("target_label")
+        and action_pattern.search(
+            f"{item.get('action') or ''} {next((fact.get('user_note') or '' for fact in facts if fact['asset_id'] == item['after_asset_id']), '')}"
+        )
+    ]
+    if not missing or not config.SELF_LLM_MODEL or not config.SELF_LLM_API_KEY:
+        return 0
+    progress(
+        f"正在补充定位 {len(missing)} 个跨图操作目标…",
+        "Story Graph：仅补充画面可见且有备注或前后状态支持的控件，不虚构点击位置",
+    )
+    try:
+        perceived = await _perceive_transitions(facts)
+    except Exception as exc:
+        progress("跨图操作目标补充定位不可用", f"Story Graph：{exc}；保留原事实并禁止虚构动作")
+        return 0
+    by_pair = {
+        (item["before_asset_id"], item["after_asset_id"]): item for item in perceived
+    }
+    repaired = 0
+    for item in missing:
+        candidate = by_pair.get((item["before_asset_id"], item["after_asset_id"]))
+        if not candidate or not candidate.get("target_label"):
+            continue
+        item["target_label"] = candidate["target_label"]
+        item["action"] = candidate.get("action") or item.get("action") or ""
+        item["unknowns"] = [
+            value for value in item.get("unknowns") or []
+            if not re.search(r"controls.{0,20}未|无法.{0,12}定位|未.{0,12}定位", value)
+        ]
+        repaired += 1
+    progress(
+        f"跨图操作目标补充定位完成：{repaired}/{len(missing)}",
+        "Story Graph：定位结果已写回事实库，可供确定性动作编译使用",
+    )
+    return repaired
+
+
 async def perceive_materials(job: dict, work_dir: Path, progress: Progress) -> dict:
     """逐图核验事实，再以有序多图联合理解建立可审计的故事转移。"""
     assets = image_assets(job)
@@ -382,6 +427,7 @@ async def perceive_materials(job: dict, work_dir: Path, progress: Progress) -> d
                 "跨图联合理解不可用，保留备注与顺序步骤链",
                 f"Story Graph：{exc}；因果表述仍受 relation_source 约束",
             )
+    await repair_transition_targets(facts, transitions, progress)
     document = {
         "schema_version": 2,
         "job_id": job["id"],
