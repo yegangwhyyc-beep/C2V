@@ -1129,7 +1129,7 @@ function renderJobs() {
                   title="${job.engine === "self" ? "自研 C2V Agent" : "方舟 Managed Agents"}">${job.engine === "self" ? "自研" : "方舟"}</span>
             <span class="job-dot ${escAttr(job.status)}"></span>
             <span class="job-item-main">
-              <span class="job-item-title">${esc(job.title)}</span>
+              <span class="job-item-title" title="${escAttr(job.title)}">${esc(job.title)}</span>
               <span class="job-item-time" title="${escAttr(timeText)}">${esc(timeText)}</span>
             </span>
             <span class="job-item-stage">${esc(statusText(job))}</span>
