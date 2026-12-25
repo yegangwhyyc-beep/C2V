@@ -1125,6 +1125,8 @@ function renderJobs() {
       return `<div class="job-entry${active ? " active" : ""}">
         <div class="job-entry-row">
           <button class="job-item${active}" data-id="${escAttr(job.id)}" type="button">
+            <span class="job-engine-badge ${job.engine === "self" ? "self" : "ark"}"
+                  title="${job.engine === "self" ? "自研 C2V Agent" : "方舟 Managed Agents"}">${job.engine === "self" ? "自研" : "方舟"}</span>
             <span class="job-dot ${escAttr(job.status)}"></span>
             <span class="job-item-main">
               <span class="job-item-title">${esc(job.title)}</span>
