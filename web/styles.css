@@ -733,7 +733,6 @@ video.screenshot-thumb {
 
 .job-generate-btn {
   flex: none;
-  margin-right: 8px;
   border: 1px solid #cfe3f9;
   background: #fff;
   color: var(--blue);
@@ -750,21 +749,28 @@ video.screenshot-thumb {
   border-color: #a9cdf2;
 }
 
-.job-retry-btn {
-  margin: -4px 10px 8px 28px;
+.job-delete-btn {
+  flex: none;
+  margin-right: 8px;
   border: 1px solid #f0c8c3;
   background: #fff;
   color: var(--red);
   font-size: 11px;
   font-weight: 600;
-  padding: 3px 10px;
+  padding: 3px 9px;
   border-radius: 999px;
+  white-space: nowrap;
   transition: all 0.16s ease;
 }
 
-.job-retry-btn:hover {
+.job-delete-btn:hover {
   background: #fdf3f2;
   border-color: #e3a39b;
+}
+
+.job-delete-btn:disabled {
+  cursor: wait;
+  opacity: 0.6;
 }
 
 .job-dot {

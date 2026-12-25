@@ -342,6 +342,17 @@ async def get_job(job_id: str, after: int = 0) -> dict[str, Any]:
     return merged
 
 
+@app.delete("/api/jobs/{job_id}")
+async def delete_job(job_id: str) -> dict[str, bool]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if job["status"] in ("queued", "running"):
+        await jobs.cancel_job(job_id)
+    store.delete_job(job_id)
+    return {"deleted": True}
+
+
 @app.get("/api/jobs/{job_id}/facts")
 async def get_job_facts(job_id: str) -> JSONResponse:
     job = store.get_job(job_id)

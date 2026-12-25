@@ -233,6 +233,14 @@ def get_job(job_id: str) -> dict[str, Any] | None:
     return _job_row_to_dict(row)
 
 
+def delete_job(job_id: str) -> bool:
+    with _lock:
+        _db().execute("DELETE FROM job_events WHERE job_id = ?", (job_id,))
+        cursor = _db().execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        _db().commit()
+        return cursor.rowcount > 0
+
+
 def reset_job_for_retry(job_id: str, prompt: str | None = None) -> dict[str, Any] | None:
     """重置失败或已取消的任务，以便在原任务记录上重新执行。
 

@@ -200,6 +200,7 @@ const state = {
   cancelling: false,
   liking: null,
   retrying: false,
+  deleting: null,
   restoreToken: 0,
   editingPrompt: false,
   promptDraft: "",
@@ -1007,14 +1008,14 @@ function clearScreenshots() {
 
 function bindJobList() {
   $("#jobList").addEventListener("click", (event) => {
-    const retryButton = event.target.closest(".job-retry-btn");
-    if (retryButton) {
-      retryJobById(retryButton.dataset.retry);
-      return;
-    }
     const generateButton = event.target.closest(".job-generate-btn");
     if (generateButton) {
       restoreJobToForm(generateButton.dataset.generate);
+      return;
+    }
+    const deleteButton = event.target.closest(".job-delete-btn");
+    if (deleteButton) {
+      deleteJobById(deleteButton.dataset.delete);
       return;
     }
     const likeButton = event.target.closest(".job-like-btn");
@@ -1074,6 +1075,38 @@ async function retryJobById(jobId, prompt = "") {
   }
 }
 
+async function deleteJobById(jobId) {
+  const job = state.jobs.find((item) => item.id === jobId);
+  if (!job || state.deleting) return;
+  if (!window.confirm(`确定删除任务“${job.title}”吗？删除后无法恢复。`)) return;
+  state.deleting = jobId;
+  renderJobs();
+  try {
+    await api(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+    if (state.currentJob && state.currentJob.id === jobId) {
+      closeStream();
+      if (state.timelineFrame) {
+        cancelAnimationFrame(state.timelineFrame);
+        state.timelineFrame = 0;
+      }
+      state.currentJob = null;
+      state.events.clear();
+      state.lastRev = 0;
+      $("#resultBody").innerHTML = "";
+      $("#jobView").classList.add("hidden");
+      $("#emptyState").classList.remove("hidden");
+      history.replaceState(null, "", `${location.pathname}${location.search}`);
+    }
+    await loadJobs();
+    toast("任务已删除");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    state.deleting = null;
+    renderJobs();
+  }
+}
+
 function renderJobs() {
   const list = $("#jobList");
   if (!state.jobs.length) {
@@ -1103,8 +1136,9 @@ function renderJobs() {
                   aria-pressed="${liked ? "true" : "false"}" aria-label="${liked ? "取消喜欢" : "喜欢"}"
                   title="${liked ? "取消喜欢" : "喜欢"}">${liked ? "♥" : "♡"}</button>
           <button class="job-generate-btn" data-generate="${escAttr(job.id)}" type="button">重新生成</button>
+          <button class="job-delete-btn" data-delete="${escAttr(job.id)}" type="button"
+                  ${state.deleting === job.id ? "disabled" : ""}>${state.deleting === job.id ? "删除中…" : "删除"}</button>
         </div>
-        ${job.status === "failed" || job.status === "cancelled" ? `<button class="job-retry-btn" data-retry="${escAttr(job.id)}" type="button">重试任务</button>` : ""}
       </div>`;
     })
     .join("");
