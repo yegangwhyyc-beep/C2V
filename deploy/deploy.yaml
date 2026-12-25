@@ -41,6 +41,10 @@ spec:
                   key: ark-api-key
             - name: ARK_BASE_URL
               value: "https://ark.cn-beijing.volces.com/api/v3"
+            - name: SELF_LLM_MODEL
+              value: "deepseek-v4-1-flash-261214"
+            - name: SELF_TTS_MODEL
+              value: "doubao-seed-audio-1-5-261128"
             - name: AUTH_USERNAME
               valueFrom:
                 secretKeyRef:
