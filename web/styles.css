@@ -809,14 +809,6 @@ video.screenshot-thumb {
   white-space: nowrap;
 }
 
-.job-item-meta {
-  font-size: 10.5px;
-  color: #93a4b7;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .job-item-time {
   font-size: 10px;
   line-height: 1.4;

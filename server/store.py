@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     client_job_id TEXT NOT NULL,
     session_id TEXT,
+    engine TEXT NOT NULL DEFAULT 'ark',
     title TEXT NOT NULL,
     domain TEXT,
     topic TEXT,
@@ -70,6 +71,7 @@ JOB_COLUMNS = (
     "id",
     "client_job_id",
     "session_id",
+    "engine",
     "title",
     "domain",
     "topic",
@@ -128,6 +130,8 @@ def init() -> None:
             _conn.execute(
                 "ALTER TABLE jobs ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0"
             )
+        if "engine" not in columns:
+            _conn.execute("ALTER TABLE jobs ADD COLUMN engine TEXT NOT NULL DEFAULT 'ark'")
         if "domain" not in columns:
             _conn.execute("ALTER TABLE jobs ADD COLUMN domain TEXT DEFAULT 'sap'")
         if "topic" not in columns:

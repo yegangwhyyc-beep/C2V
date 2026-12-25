@@ -18,10 +18,23 @@ def _env(name: str, default: str = "") -> str:
 ARK_API_KEY = _env("ARK_API_KEY")
 ARK_BASE_URL = _env("ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3").rstrip("/")
 SCENE = "knowledge-video"
+# 默认制作引擎；创建任务时仍可按任务覆盖为 ark 或 self。
+C2V_ENGINE = _env("C2V_ENGINE", "ark").lower()
+
+# 自研引擎：分镜模型走 OpenAI 兼容接口；未配置模型时使用本地确定性规划。
+SELF_LLM_BASE_URL = _env("SELF_LLM_BASE_URL", ARK_BASE_URL).rstrip("/")
+# 与方舟共用 GitHub Secret ARK_API_KEY，不再单独配置自研引擎密钥。
+SELF_LLM_API_KEY = ARK_API_KEY
+SELF_LLM_MODEL = _env("SELF_LLM_MODEL")
+# 方舟音频生成模型，与分镜模型共用 ARK_API_KEY。
+SELF_TTS_MODEL = _env("SELF_TTS_MODEL")
+# 自定义 TTS 命令必须包含 {text} 与 {output}；缺省时使用 macOS say。
+SELF_TTS_COMMAND = _env("SELF_TTS_COMMAND")
 
 DATA_DIR = Path(_env("DATA_DIR") or (ROOT_DIR / "data")).expanduser().resolve()
 VIDEO_DIR = DATA_DIR / "videos"
 MATERIAL_DIR = DATA_DIR / "materials"
+SELF_WORK_DIR = DATA_DIR / "self_agent"
 DB_PATH = DATA_DIR / "app.db"
 
 PORT = int(_env("PORT", "8765"))

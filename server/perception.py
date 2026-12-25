@@ -1,0 +1,242 @@
+"""P0：图片素材的多模态感知与结构化事实库。"""
+
+import asyncio
+import base64
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+from . import config, prompts
+
+
+class PerceptionError(Exception):
+    pass
+
+
+Progress = Callable[[str, str], None]
+
+
+def image_assets(job: dict) -> list[dict]:
+    assets = []
+    images = [
+        item for item in job.get("screenshots") or []
+        if (item.get("kind") or "").lower() not in prompts.VIDEO_KINDS
+    ]
+    for index, item in enumerate(images, start=1):
+        asset_id = f"img_{index:02d}"
+        assets.append(
+            {
+                "asset_id": asset_id,
+                "evidence_id": f"fact_{asset_id}",
+                "name": item.get("name") or asset_id,
+                "kind": (item.get("kind") or "png").lower(),
+                "path": item.get("path"),
+                "user_note": (item.get("note") or "").strip(),
+            }
+        )
+    return assets
+
+
+def _image_data_url(asset: dict) -> str:
+    path = Path(asset.get("path") or "")
+    if not path.is_file():
+        raise PerceptionError(f"素材文件不存在：{asset['name']}")
+    kind = "jpeg" if asset["kind"] in {"jpg", "jpeg"} else asset["kind"]
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:image/{kind};base64,{encoded}"
+
+
+def _json_object(raw: str) -> dict:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise PerceptionError("视觉模型响应不是 JSON 对象")
+    value = json.loads(text[start:end + 1])
+    if not isinstance(value, dict):
+        raise PerceptionError("视觉模型响应不是 JSON 对象")
+    return value
+
+
+def _strings(value: Any, limit: int = 80) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip()[:500] for item in value[:limit] if str(item).strip()]
+
+
+def _controls(value: Any) -> list[dict]:
+    controls = []
+    if not isinstance(value, list):
+        return controls
+    for item in value[:50]:
+        if not isinstance(item, dict) or not str(item.get("label") or "").strip():
+            continue
+        bbox = item.get("bbox_normalized")
+        valid_bbox = None
+        if isinstance(bbox, list) and len(bbox) == 4:
+            try:
+                numbers = [float(v) for v in bbox]
+                if all(0 <= v <= 1 for v in numbers) and numbers[0] < numbers[2] and numbers[1] < numbers[3]:
+                    valid_bbox = numbers
+            except (TypeError, ValueError):
+                pass
+        controls.append(
+            {
+                "label": str(item["label"]).strip()[:100],
+                "bbox_normalized": valid_bbox,
+                "state": str(item.get("state") or "")[:200],
+            }
+        )
+    return controls
+
+
+def _fallback_fact(asset: dict, error: str = "") -> dict:
+    note = asset.get("user_note") or ""
+    return {
+        **asset,
+        "visible_text": [],
+        "ui_state": "未完成视觉核验",
+        "summary": note or "图片内容尚未确认",
+        "controls": [],
+        "supported_actions": [],
+        "unsupported_or_unknown": ["图片内容未完成视觉核验，不能据此扩写操作"],
+        "confidence": 0.0,
+        "perception_status": "note_only",
+        "perception_error": error[:500],
+        "model": config.SELF_LLM_MODEL,
+    }
+
+
+def _validated_fact(asset: dict, raw: dict) -> dict:
+    try:
+        confidence = max(0.0, min(1.0, float(raw.get("confidence") or 0)))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    return {
+        **asset,
+        "visible_text": _strings(raw.get("visible_text")),
+        "ui_state": str(raw.get("ui_state") or "")[:1000],
+        "summary": str(raw.get("summary") or "")[:1500],
+        "controls": _controls(raw.get("controls")),
+        "supported_actions": _strings(raw.get("supported_actions"), 30),
+        "unsupported_or_unknown": _strings(raw.get("unsupported_or_unknown"), 30),
+        "confidence": confidence,
+        "perception_status": "vision_verified",
+        "perception_error": "",
+        "model": config.SELF_LLM_MODEL,
+    }
+
+
+async def _perceive_one(client: httpx.AsyncClient, asset: dict, index: int, total: int) -> dict:
+    data_url = await asyncio.to_thread(_image_data_url, asset)
+    system = (
+        "你是产品界面素材审核器，不是视频编剧。只根据当前图片和用户备注提取可证实事实，输出单个 JSON 对象。"
+        "字段必须为：visible_text（图片中实际可见文字数组）、ui_state（当前界面状态）、summary（客观摘要）、"
+        "controls（数组，每项含 label、bbox_normalized、state）、supported_actions（图片或备注直接支持的操作）、"
+        "unsupported_or_unknown（无法确认或容易误猜的内容）、confidence（0到1）。"
+        "bbox_normalized 是控件在整张图片中的 [x1,y1,x2,y2]，数值归一化到0到1；不确定位置时传 null。"
+        "不要补写图片中不存在的按钮、前后步骤、系统能力或操作结果。用户备注可提供语义，但不能用来虚构画面细节。"
+    )
+    user_text = (
+        f"素材 {asset['asset_id']}（第 {index}/{total} 张），证据 ID：{asset['evidence_id']}。\n"
+        f"文件名：{asset['name']}\n用户备注：{asset['user_note'] or '无'}\n"
+        "请审核这张图片本身，并输出事实 JSON。"
+    )
+    response = await client.post(
+        f"{config.SELF_LLM_BASE_URL}/chat/completions",
+        headers={"Authorization": f"Bearer {config.SELF_LLM_API_KEY}"},
+        json={
+            "model": config.SELF_LLM_MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_text},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                },
+            ],
+            "temperature": 0.1,
+        },
+    )
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise PerceptionError(f"视觉模型返回非 JSON 响应（HTTP {response.status_code}）") from exc
+    if response.status_code >= 300:
+        error = payload.get("error") or {}
+        raise PerceptionError(
+            f"视觉感知失败（{error.get('code') or response.status_code}）：{error.get('message') or '请求失败'}"
+        )
+    content = payload["choices"][0]["message"]["content"]
+    if isinstance(content, list):
+        content = "".join(item.get("text") or "" for item in content if isinstance(item, dict))
+    return _validated_fact(asset, _json_object(content))
+
+
+async def perceive_materials(job: dict, work_dir: Path, progress: Progress) -> list[dict]:
+    """逐图生成事实；识别失败时保留备注事实并明确标记未核验。"""
+    assets = image_assets(job)
+    if not assets:
+        facts = []
+    elif not config.SELF_LLM_MODEL or not config.SELF_LLM_API_KEY:
+        progress("未配置视觉模型，素材仅保留用户备注事实", "Perception：未执行图片识别，不能扩写未核验画面")
+        facts = [_fallback_fact(asset, "未配置视觉模型或 API Key") for asset in assets]
+    else:
+        semaphore = asyncio.Semaphore(3)
+
+        async def limited(asset: dict, index: int) -> dict:
+            async with semaphore:
+                progress(
+                    f"正在识别图片 {index}/{len(assets)}：{asset['name']}",
+                    f"Perception：读取 {asset['asset_id']} 的界面文字、状态和控件",
+                )
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(150, connect=20), follow_redirects=True
+                    ) as client:
+                        fact = await _perceive_one(client, asset, index, len(assets))
+                    progress(
+                        f"{asset['asset_id']} 视觉核验完成，置信度 {fact['confidence']:.2f}",
+                        f"Perception：{asset['evidence_id']} 已写入事实库",
+                    )
+                    return fact
+                except Exception as exc:  # 单张失败不能伪装成视觉事实
+                    progress(
+                        f"{asset['asset_id']} 视觉核验失败，仅保留用户备注",
+                        f"Perception：{asset['evidence_id']} 标记为 note_only；{exc}",
+                    )
+                    return _fallback_fact(asset, str(exc))
+
+        facts = await asyncio.gather(*(limited(asset, index) for index, asset in enumerate(assets, start=1)))
+    document = {
+        "schema_version": 1,
+        "job_id": job["id"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "model": config.SELF_LLM_MODEL,
+        "asset_count": len(facts),
+        "vision_verified_count": sum(fact["perception_status"] == "vision_verified" for fact in facts),
+        "facts": facts,
+    }
+    work_dir.mkdir(parents=True, exist_ok=True)
+    destination = work_dir / "material_facts.json"
+    temporary = destination.with_suffix(".tmp")
+    temporary.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(destination)
+    return facts
+
+
+def facts_for_prompt(facts: list[dict]) -> str:
+    """只向 Planner 提供事实字段，避免把本地路径和识别错误注入剧本。"""
+    fields = (
+        "asset_id", "evidence_id", "name", "user_note", "visible_text", "ui_state",
+        "summary", "controls", "supported_actions", "unsupported_or_unknown",
+        "confidence", "perception_status",
+    )
+    compact = [{key: fact.get(key) for key in fields} for fact in facts]
+    return json.dumps(compact, ensure_ascii=False)

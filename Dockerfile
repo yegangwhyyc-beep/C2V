@@ -8,6 +8,11 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# 自研 C2V Agent 需要视频合成、中文字体与基础离线旁白能力。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ffmpeg fontconfig fonts-noto-cjk espeak-ng \
+    && rm -rf /var/lib/apt/lists/*
+
 # 1) Python 依赖（requirements.txt 使用精确版本锁定，构建结果可复现）
 #    走阿里云 PyPI 镜像，避免国内直连 pypi.org 超时/元数据不一致
 COPY requirements.txt ./

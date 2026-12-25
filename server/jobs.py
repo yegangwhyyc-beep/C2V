@@ -14,13 +14,24 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import config, materials, prompts, store
+from . import config, materials, prompts, self_agent, self_render, store
 from .ark import ArkClient, ArkError
 from .materials import MaterialError
 
 logger = logging.getLogger("product_video.jobs")
 
 TASKS: dict[str, asyncio.Task] = {}
+ENGINE_LABELS = {"ark": "方舟 Managed Agents", "self": "自研 C2V Agent"}
+
+
+def resolve_engine(raw: str | None) -> str:
+    value = (raw or config.C2V_ENGINE).strip().lower()
+    return value if value in ENGINE_LABELS else "ark"
+
+
+def is_self_engine(job: dict) -> bool:
+    return job.get("engine") == "self"
+
 
 TOOL_USE_TYPES = {"agent.tool_use", "agent.mcp_tool_use", "agent.custom_tool_use"}
 TOOL_RESULT_TYPES = {
@@ -140,7 +151,10 @@ def resume_jobs() -> None:
         if job["stage"] == "awaiting_confirm":
             continue
         if job.get("session_id") and job["stage"] in ("generating", "downloading"):
-            TASKS[job["id"]] = asyncio.create_task(_watch(job["id"], job["session_id"]))
+            if is_self_engine(job):
+                TASKS[job["id"]] = asyncio.create_task(_submit_self_job(job["id"]))
+            else:
+                TASKS[job["id"]] = asyncio.create_task(_watch(job["id"], job["session_id"]))
         else:
             _fail(job["id"], "服务重启导致任务中断，请重新创建任务")
 
@@ -151,7 +165,10 @@ def ensure_watching(job_id: str) -> None:
         return
     job = store.get_job(job_id)
     if job and job.get("session_id") and job["status"] == "running":
-        TASKS[job_id] = asyncio.create_task(_watch(job_id, job["session_id"]))
+        if is_self_engine(job):
+            TASKS[job_id] = asyncio.create_task(_submit_self_job(job_id))
+        else:
+            TASKS[job_id] = asyncio.create_task(_watch(job_id, job["session_id"]))
 
 
 async def cancel_job(job_id: str) -> dict[str, Any] | None:
@@ -177,7 +194,7 @@ async def cancel_job(job_id: str) -> dict[str, Any] | None:
     if task and not task.done():
         task.cancel()
     session_id = job.get("session_id")
-    if session_id:
+    if session_id and not is_self_engine(job):
         try:
             await ArkClient().delete_session(session_id)
         except ArkError as exc:
@@ -188,6 +205,9 @@ async def cancel_job(job_id: str) -> dict[str, Any] | None:
 async def submit_reply(
     job: dict, text: str, files: list[dict[str, str]] | None = None
 ) -> None:
+    if is_self_engine(job):
+        await _submit_self_reply(job, text, files or [])
+        return
     event_id = f"{job['client_job_id']}-reply-{uuid.uuid4().hex[:8]}"
     ark = ArkClient()
     blocks: list[dict] = []
@@ -226,11 +246,64 @@ async def submit_reply(
 # ---------------------------------------------------------------------- 主流程
 
 
+async def _submit_self_reply(job: dict, text: str, files: list[dict[str, str]]) -> None:
+    parts = [text] if text else []
+    for item in files:
+        extracted = self_agent.material_text(
+            {
+                "material_path": item["path"],
+                "material_kind": item["kind"],
+                "material_name": item["name"],
+            },
+            limit=8000,
+        )
+        parts.append(f"【补充材料：{item['name']}】\n{extracted}")
+    reply_text = "\n\n".join(parts)
+    existing = job.get("full_prompt") or ""
+    combined = (
+        f"{existing}\n\n==================== 补充说明 ====================\n\n{reply_text}"
+        if existing else reply_text
+    )
+    event_id = uuid.uuid4().hex
+    store.upsert_event(job["id"], f"self-user-{event_id}", "user", text or "已提交补充材料", None)
+    store.update_job(
+        job["id"], full_prompt=combined, status="running", stage="generating",
+        stage_detail="已收到补充说明，自研 Agent 正在重新制作…", waiting=0, error=None,
+    )
+    task = TASKS.get(job["id"])
+    if task and not task.done():
+        task.cancel()
+    TASKS[job["id"]] = asyncio.create_task(_submit_self_job(job["id"]))
+
+
+async def _prepare_self_job(job: dict, reuse_prompt: bool) -> None:
+    job_id = job["id"]
+    session_id = f"self-{job_id[:12]}"
+    store.update_job(job_id, session_id=session_id)
+    store.upsert_event(
+        job_id, f"self-session-{session_id}", "system",
+        "已创建自研 C2V Agent 本地会话", {"session_id": session_id, "engine": "self"},
+    )
+    _stage(job_id, "preparing_material", "正在解析材料并生成自研 Agent 工作提示…")
+    if reuse_prompt and job.get("full_prompt"):
+        await _submit_self_job(job_id)
+        return
+    full_prompt = self_agent.build_prompt(job)
+    store.update_job(
+        job_id, full_prompt=full_prompt,
+        prompt_blocks=json.dumps([{"type": "text", "text": full_prompt}], ensure_ascii=False),
+    )
+    _stage(job_id, "awaiting_confirm", "Prompt 已生成，请确认或编辑后由自研 Agent 开始制作")
+
+
 async def _run_job(job_id: str, reuse_prompt: bool = False) -> None:
     job = store.get_job(job_id)
     if not job:
         return
     try:
+        if is_self_engine(job):
+            await _prepare_self_job(job, reuse_prompt)
+            return
         _stage(job_id, "creating_session", "正在创建知识视频会话…")
         ark = ArkClient()
         domain, topic = prompts.resolve(job.get("domain"), job.get("topic"))
@@ -272,7 +345,7 @@ async def _run_job(job_id: str, reuse_prompt: bool = False) -> None:
         _stage(job_id, "awaiting_confirm", "Prompt 已生成，请确认或编辑后发起请求")
     except asyncio.CancelledError:
         raise
-    except (ArkError, MaterialError) as exc:
+    except (ArkError, MaterialError, self_agent.SelfAgentError) as exc:
         message = exc.display() if isinstance(exc, ArkError) else str(exc)
         _fail(job_id, message)
     except Exception as exc:  # noqa: BLE001
@@ -317,8 +390,76 @@ def _blocks_for_submit(job: dict) -> list[dict]:
     return blocks
 
 
+async def _submit_self_job(job_id: str) -> None:
+    job = store.get_job(job_id)
+    if not job:
+        return
+    if not job.get("session_id"):
+        store.update_job(job_id, session_id=f"self-{job_id[:12]}")
+    if not (job.get("full_prompt") or "").strip():
+        _fail(job_id, "Prompt 内容为空，无法开始自研制作")
+        return
+
+    def progress(detail: str, message: str) -> None:
+        current = store.get_job(job_id)
+        if not current or current["status"] != "running":
+            return
+        _stage(job_id, "generating", detail)
+        store.upsert_event(
+            job_id, f"self-progress-{uuid.uuid4().hex}", "message", message, {"engine": "self"}
+        )
+
+    try:
+        _stage(job_id, "generating", "自研 C2V Agent 已开始制作…")
+        store.upsert_event(
+            job_id, f"self-submit-{uuid.uuid4().hex}", "system",
+            "制作要求已交给自研 C2V Agent，本次不调用方舟 Managed Agents。", {"engine": "self"},
+        )
+        info = await self_agent.generate(job, progress)
+        current = store.get_job(job_id)
+        if not current or current["status"] == "cancelled":
+            return
+        filename = f"{job_id}.mp4"
+        destination = config.VIDEO_DIR / filename
+        await asyncio.to_thread(generate_video_poster, destination)
+        video_url = f"/media/{job_id}/{filename}"
+        detail = (
+            f"自研 Agent 已生成 {info['scene_count']} 个分镜、{info['duration']:.1f} 秒成片"
+            f"（{info['width']}×{info['height']}）"
+        )
+        quality_labels = {
+            "passed": "通过",
+            "corrected": "修正后通过",
+            "needs_review": "需人工复核",
+            "degraded": "已降级",
+        }
+        quality_status = info.get("visual_quality_status")
+        if quality_status in quality_labels:
+            detail += f"，视觉复检{quality_labels[quality_status]}"
+        store.update_job(
+            job_id, status="completed", stage="completed", stage_detail=detail,
+            waiting=0, video_url=video_url, video_name=filename,
+            video_path=str(destination.relative_to(config.DATA_DIR)), error=None,
+        )
+        store.upsert_event(
+            job_id, f"self-result-{uuid.uuid4().hex}", "result",
+            detail + "，可在右侧预览或下载。",
+            {"url": video_url, "video_name": filename, "quality": info},
+        )
+    except asyncio.CancelledError:
+        raise
+    except (self_agent.SelfAgentError, self_render.RenderError, MaterialError) as exc:
+        _fail(job_id, str(exc))
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("自研任务 %s 执行异常", job_id)
+        _fail(job_id, f"自研 C2V Agent 执行异常：{exc}")
+
+
 async def _submit_job(job_id: str) -> None:
     job = store.get_job(job_id)
+    if job and is_self_engine(job):
+        await _submit_self_job(job_id)
+        return
     if not job or not job.get("session_id"):
         _fail(job_id, "会话已丢失，请重试任务")
         return

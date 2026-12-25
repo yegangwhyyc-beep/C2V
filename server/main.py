@@ -17,8 +17,9 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, config, jobs, prompts, store
+from . import auth, config, jobs, prompts, self_agent, store
 from .ark import ArkClient, ArkError
+from .materials import MaterialError
 
 logging.basicConfig(
     level=logging.INFO,
@@ -199,6 +200,8 @@ async def health() -> dict[str, Any]:
         "api_configured": bool(config.ARK_API_KEY),
         "base_url": config.ARK_BASE_URL,
         "scene": config.SCENE,
+        "engine": jobs.resolve_engine(None),
+        "self_agent_available": True,
     }
 
 
@@ -217,6 +220,10 @@ async def meta() -> dict[str, Any]:
             for key, item in prompts.STYLES.items()
         ],
         "durations": [60, 90, 120, 180],
+        "default_engine": jobs.resolve_engine(None),
+        "engines": [
+            {"value": value, "label": label} for value, label in jobs.ENGINE_LABELS.items()
+        ],
     }
 
 
@@ -236,14 +243,16 @@ async def create_job(
     usage_guide: str = Form(""),
     tips: str = Form(""),
     style: str = Form(""),
+    engine: str = Form(""),
     material: UploadFile | None = File(None),
     screenshots: list[UploadFile] = File(default=[]),
     screenshot_notes: list[str] = Form(default=[]),
 ) -> dict[str, Any]:
-    if not config.ARK_API_KEY:
+    engine = jobs.resolve_engine(engine)
+    if engine == "ark" and not config.ARK_API_KEY:
         raise HTTPException(
             status_code=400,
-            detail="服务端未配置 ARK_API_KEY，请复制 .env.example 为 .env 并填入 API Key 后重启服务",
+            detail="方舟引擎需要 ARK_API_KEY；也可以将生成引擎切换为自研 C2V Agent",
         )
     title = title.strip()
     if not title:
@@ -294,6 +303,7 @@ async def create_job(
 
     job = store.create_job(
         client_job_id=uuid.uuid4().hex,
+        engine=engine,
         title=title,
         domain=domain,
         topic=topic,
@@ -332,6 +342,36 @@ async def get_job(job_id: str, after: int = 0) -> dict[str, Any]:
     return merged
 
 
+@app.get("/api/jobs/{job_id}/facts")
+async def get_job_facts(job_id: str) -> JSONResponse:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    candidates = sorted(
+        (config.SELF_WORK_DIR / job_id).glob("*/material_facts.json"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        raise HTTPException(status_code=404, detail="任务尚未生成素材事实库")
+    return JSONResponse(json.loads(candidates[0].read_text(encoding="utf-8")))
+
+
+@app.get("/api/jobs/{job_id}/quality")
+async def get_job_quality(job_id: str) -> JSONResponse:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    candidates = sorted(
+        (config.SELF_WORK_DIR / job_id).glob("*/visual_quality.json"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        raise HTTPException(status_code=404, detail="任务尚未生成视觉质量报告")
+    return JSONResponse(json.loads(candidates[0].read_text(encoding="utf-8")))
+
+
 @app.post("/api/jobs/{job_id}/cancel")
 async def cancel_job(job_id: str) -> dict[str, Any]:
     job = store.get_job(job_id)
@@ -359,11 +399,8 @@ async def retry_job(job_id: str, prompt: str = Form("")) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="任务不存在")
     if job["status"] not in ("failed", "cancelled"):
         raise HTTPException(status_code=400, detail="仅失败或已取消的任务支持重试")
-    if not config.ARK_API_KEY:
-        raise HTTPException(
-            status_code=400,
-            detail="服务端未配置 ARK_API_KEY，请复制 .env.example 为 .env 并填入 API Key 后重启服务",
-        )
+    if job.get("engine") != "self" and not config.ARK_API_KEY:
+        raise HTTPException(status_code=400, detail="方舟引擎需要服务端配置 ARK_API_KEY")
     material_path = job.get("material_path")
     if material_path and not Path(material_path).is_file():
         raise HTTPException(status_code=400, detail="原任务材料文件已丢失，无法重试")
@@ -398,11 +435,8 @@ async def confirm_job(job_id: str, prompt: str = Form("")) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="任务不存在")
     if job["status"] != "running" or job["stage"] != "awaiting_confirm":
         raise HTTPException(status_code=400, detail="当前任务无需确认 Prompt")
-    if not config.ARK_API_KEY:
-        raise HTTPException(
-            status_code=400,
-            detail="服务端未配置 ARK_API_KEY，请复制 .env.example 为 .env 并填入 API Key 后重启服务",
-        )
+    if job.get("engine") != "self" and not config.ARK_API_KEY:
+        raise HTTPException(status_code=400, detail="方舟引擎需要服务端配置 ARK_API_KEY")
     jobs.confirm_job(job_id, prompt or None)
     return store.get_job(job_id) or job
 
@@ -440,8 +474,9 @@ async def reply(
         saved.append({"name": name, "kind": kind, "path": path})
     try:
         await jobs.submit_reply(job, text, saved)
-    except ArkError as exc:
-        raise HTTPException(status_code=502, detail=exc.display()) from exc
+    except (ArkError, self_agent.SelfAgentError, MaterialError) as exc:
+        detail = exc.display() if isinstance(exc, ArkError) else str(exc)
+        raise HTTPException(status_code=502, detail=detail) from exc
     updated = store.get_job(job_id)
     return updated or job
 

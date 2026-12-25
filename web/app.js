@@ -596,6 +596,10 @@ async function loadHealth() {
       pill.classList.add("ok");
       text.textContent = "API 已就绪";
       pill.title = `接入地址：${health.base_url}`;
+    } else if (health.self_agent_available) {
+      pill.classList.add("ok");
+      text.textContent = "自研引擎可用";
+      pill.title = "方舟 API 未配置；可在新建任务中选择自研 C2V Agent";
     } else {
       pill.classList.add("warn");
       text.textContent = "API 未配置";
@@ -615,6 +619,14 @@ async function loadMeta() {
     state.meta = FALLBACK_META;
   }
   fillSelect($("#domainSelect"), state.meta.domains, "sap");
+  fillSelect(
+    $("#engineSelect"),
+    state.meta.engines || [
+      { value: "ark", label: "方舟 Managed Agents" },
+      { value: "self", label: "自研 C2V Agent" },
+    ],
+    state.meta.default_engine || "ark"
+  );
   fillSelect($("#audienceSelect"), state.meta.audiences);
   fillSelect($("#languageSelect"), state.meta.languages, "zh");
   fillSelect($("#styleSelect"), state.meta.styles || FALLBACK_META.styles, "standard");
@@ -735,6 +747,7 @@ async function handleSubmit(event) {
   }
 
   const formData = new FormData();
+  formData.append("engine", $("#engineSelect").value);
   formData.append("title", title);
   formData.append("prompt", $("#promptInput").value.trim());
   formData.append("domain", $("#domainSelect").value);
@@ -1071,10 +1084,6 @@ function renderJobs() {
     .map((job) => {
       const active = state.currentJob && state.currentJob.id === job.id ? " active" : "";
       const ended = ["completed", "failed", "cancelled"].includes(job.status);
-      const meta = [domainLabel(job), topicLabel(job)]
-        .filter(Boolean)
-        .map(esc)
-        .join(" · ");
       const finishedAt = job.finished_at || job.updated_at || job.created_at;
       const timeText = ended
         ? `完成 ${fmtDateTime(finishedAt)} · 总耗时 ${fmtDuration(job.created_at, finishedAt)}`
@@ -1086,7 +1095,6 @@ function renderJobs() {
             <span class="job-dot ${escAttr(job.status)}"></span>
             <span class="job-item-main">
               <span class="job-item-title">${esc(job.title)}</span>
-              <span class="job-item-meta">${meta}</span>
               <span class="job-item-time" title="${escAttr(timeText)}">${esc(timeText)}</span>
             </span>
             <span class="job-item-stage">${esc(statusText(job))}</span>
@@ -1299,6 +1307,7 @@ function renderHeader(job) {
   cancelButton.textContent = state.cancelling ? "取消中…" : "取消任务";
 
   const chips = [
+    job.engine === "self" ? "自研 C2V Agent" : "方舟 Managed Agents",
     domainLabel(job),
     topicLabel(job),
     labelOf(state.meta.audiences, job.audience),
