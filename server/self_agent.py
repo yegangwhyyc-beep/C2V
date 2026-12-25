@@ -88,15 +88,17 @@ def _prompt_sections(text: str) -> dict[str, str]:
 def _planning_source(job: dict) -> str:
     prompt = (job.get("full_prompt") or "").strip()
     sections = _prompt_sections(prompt)
-    parts = [
-        sections[key]
-        for key in ("功能简介", "使用方法", "本地材料正文", "温馨提示", "功能附件说明")
-        if sections.get(key)
-    ]
-    if not parts and sections.get("讲解要求"):
-        parts.append(sections["讲解要求"])
+    parts = []
+    for key in (
+        "功能简介", "使用方法", "本地材料正文", "温馨提示", "讲解要求", "叙事结构", "功能附件说明"
+    ):
+        value = sections.get(key)
+        if value and value not in parts:
+            parts.append(value)
     if "==================== 补充说明 ====================" in prompt:
-        parts.append(prompt.rsplit("==================== 补充说明 ====================", 1)[1])
+        supplement = prompt.rsplit("==================== 补充说明 ====================", 1)[1]
+        if supplement not in parts:
+            parts.append(supplement)
     if not parts:
         parts = [prompt or (job.get("prompt") or "")]
     return "\n\n".join(part for part in parts if part.strip())
@@ -196,17 +198,24 @@ def _parse_storyboard(raw: str) -> list[dict]:
     for index, item in enumerate(data, start=1):
         if not isinstance(item, dict):
             continue
-        narration = str(item.get("narration") or "").strip()
+        narration = str(item.get("narration") or "").strip()[:1200]
         if not narration:
             continue
+        asset_ids = [str(value) for value in (item.get("asset_ids") or [])[:12]]
+        visual_cues = [
+            cue for cue in _parse_visual_cues(item.get("visual_cues"))
+            if cue["asset_id"] in asset_ids and cue["narration_anchor"] in narration
+        ]
         scenes.append(
             {
                 "title": str(item.get("title") or f"第 {index} 节")[:60],
-                "narration": narration[:1200],
+                "narration": narration,
                 "subtitle": str(item.get("subtitle") or "")[:100],
                 "bullets": [str(value)[:300] for value in (item.get("bullets") or [])[:4]],
                 "evidence_ids": [str(value) for value in (item.get("evidence_ids") or [])[:12]],
-                "asset_ids": [str(value) for value in (item.get("asset_ids") or [])[:12]],
+                "asset_ids": asset_ids,
+                "transition_ids": [str(value) for value in (item.get("transition_ids") or [])[:12]],
+                "visual_cues": visual_cues,
                 "actions": _parse_actions(item.get("actions")),
                 "template": item.get("template") if item.get("template") in {"title", "steps", "bullets", "summary"} else "bullets",
             }
@@ -236,18 +245,120 @@ def _parse_actions(value: Any) -> list[dict]:
                 "asset_id": asset_id,
                 "target_label": target[:100],
                 "narration_anchor": str(item.get("narration_anchor") or "").strip()[:80],
+                "transition_id": str(item.get("transition_id") or "").strip()[:60],
+                "result_asset_id": str(item.get("result_asset_id") or "").strip()[:40],
+                "result_narration_anchor": str(item.get("result_narration_anchor") or "").strip()[:80],
             }
         )
     return actions
 
 
-def _validate_scene_evidence(scenes: list[dict], facts: list[dict]) -> list[dict]:
+def _parse_visual_cues(value: Any) -> list[dict]:
+    cues = []
+    if not isinstance(value, list):
+        return cues
+    for item in value[:12]:
+        if not isinstance(item, dict):
+            continue
+        asset_id = str(item.get("asset_id") or "").strip()
+        anchor = str(item.get("narration_anchor") or "").strip()[:80]
+        if asset_id and anchor:
+            cues.append({"asset_id": asset_id, "narration_anchor": anchor})
+    return cues
+
+
+_FALSE_RESULT_RE = re.compile(
+    r"(?:未|没有|无法|不能)[^。！？；]{0,40}(?:展示|显示|确认|呈现)[^。！？；]{0,30}(?:结果|效果|界面|状态|选中)"
+    r"|(?:未|没有)[^。！？；]{0,20}(?:点击|操作|切换)[^。！？；]{0,20}(?:结果|效果)"
+)
+
+
+def _attach_story_transitions(scenes: list[dict], transitions: list[dict]) -> None:
+    by_id = {item["transition_id"]: item for item in transitions}
+    for scene in scenes:
+        assets = set(scene.get("asset_ids") or [])
+        ids = [value for value in scene.get("transition_ids") or [] if value in by_id]
+        for item in transitions:
+            if assets.intersection({item["before_asset_id"], item["after_asset_id"]}):
+                if item["transition_id"] not in ids:
+                    ids.append(item["transition_id"])
+        scene["transition_ids"] = ids
+        for action in scene.get("actions") or []:
+            item = by_id.get(action.get("transition_id") or "")
+            if not item:
+                candidates = [
+                    candidate for candidate in transitions
+                    if candidate["before_asset_id"] == action.get("asset_id")
+                    and candidate["transition_id"] in ids
+                ]
+                if len(candidates) == 1:
+                    item = candidates[0]
+                    action["transition_id"] = item["transition_id"]
+            if not item or item["before_asset_id"] != action.get("asset_id"):
+                continue
+            action["result_asset_id"] = item["after_asset_id"]
+            if not action.get("target_label"):
+                action["target_label"] = item.get("target_label") or ""
+
+
+def _enforce_story_consistency(
+    scenes: list[dict], facts: list[dict], transitions: list[dict]
+) -> None:
+    """后续结果已有证据时，删除与之直接矛盾的单图未知声明。"""
+    supported = {
+        item["transition_id"]: item
+        for item in transitions
+        if item["after_asset_id"]
+        and (
+            item["relation_source"] == "user_note"
+            or (item["relation_source"] == "visual_comparison" and item["confidence"] >= 0.55)
+        )
+    }
+    fact_by_asset = {fact["asset_id"]: fact for fact in facts}
+    for scene in scenes:
+        assets = set(scene.get("asset_ids") or [])
+        relevant = [item for item in supported.values() if item["before_asset_id"] in assets]
+        if not relevant:
+            continue
+        sentences = [
+            sentence.strip()
+            for sentence in _SENTENCE_RE.findall(scene.get("narration") or "")
+            if sentence.strip() and not _FALSE_RESULT_RE.search(sentence)
+        ]
+        if sentences:
+            scene["narration"] = "".join(sentences)
+        else:
+            after = fact_by_asset[relevant[0]["after_asset_id"]]
+            result = (after.get("ui_state") or after.get("summary") or "后续界面").rstrip("。")
+            scene["narration"] = f"随后可以看到：{result}。"
+        scene["bullets"] = [
+            item for item in scene.get("bullets") or [] if not _FALSE_RESULT_RE.search(str(item))
+        ]
+
+
+def _validate_scene_evidence(
+    scenes: list[dict], facts: list[dict], transitions: list[dict] | None = None
+) -> list[dict]:
     if not facts:
         return scenes
     fact_by_asset = {fact["asset_id"]: fact for fact in facts}
+    transition_by_id = {item["transition_id"]: item for item in transitions or []}
     evidence_ids = {fact["evidence_id"] for fact in facts}
     covered_assets: set[str] = set()
-    for scene in scenes:
+    asset_positions: dict[str, tuple[int, int]] = {}
+    for scene_index, scene in enumerate(scenes, start=1):
+        if scene.get("template") == "title":
+            continue
+        for asset_index, asset_id in enumerate(scene.get("asset_ids") or []):
+            asset_positions.setdefault(asset_id, (scene_index, asset_index))
+    for item in transitions or []:
+        before_position = asset_positions.get(item["before_asset_id"])
+        after_position = asset_positions.get(item["after_asset_id"])
+        if before_position and after_position and after_position < before_position:
+            raise EvidenceValidationError(
+                f"故事转移 {item['transition_id']} 的结果素材早于操作前素材出现"
+            )
+    for scene_index, scene in enumerate(scenes, start=1):
         unknown_evidence = set(scene.get("evidence_ids") or []) - evidence_ids
         unknown_assets = set(scene.get("asset_ids") or []) - set(fact_by_asset)
         if unknown_evidence or unknown_assets:
@@ -271,6 +382,45 @@ def _validate_scene_evidence(scenes: list[dict], facts: list[dict]) -> list[dict
             raise EvidenceValidationError(
                 f"分镜《{scene.get('title')}》的动作引用了未绑定素材：{sorted(unknown_action_assets)}"
             )
+        scene_assets = set(scene.get("asset_ids") or [])
+        unknown_transitions = set(scene.get("transition_ids") or []) - set(transition_by_id)
+        if unknown_transitions:
+            raise EvidenceValidationError(f"分镜引用了不存在的故事转移：{sorted(unknown_transitions)}")
+        for transition_id in scene.get("transition_ids") or []:
+            item = transition_by_id[transition_id]
+            if not scene_assets.intersection({item["before_asset_id"], item["after_asset_id"]}):
+                raise EvidenceValidationError(f"分镜《{scene.get('title')}》与故事转移 {transition_id} 无关")
+            ordered_assets = list(scene.get("asset_ids") or [])
+            if item["before_asset_id"] in ordered_assets and item["after_asset_id"] in ordered_assets:
+                if ordered_assets.index(item["before_asset_id"]) > ordered_assets.index(item["after_asset_id"]):
+                    raise EvidenceValidationError(f"分镜《{scene.get('title')}》的操作前后素材顺序倒置")
+        narration = scene.get("narration") or ""
+        for cue in scene.get("visual_cues") or []:
+            if cue["asset_id"] not in scene_assets or cue["narration_anchor"] not in narration:
+                raise EvidenceValidationError(f"分镜《{scene.get('title')}》的素材节拍引用无效")
+        for action in scene.get("actions") or []:
+            anchor = action.get("narration_anchor") or ""
+            result_anchor = action.get("result_narration_anchor") or ""
+            if (anchor and anchor not in narration) or (result_anchor and result_anchor not in narration):
+                raise EvidenceValidationError(f"分镜《{scene.get('title')}》的动作旁白锚点不是连续原文")
+            result_asset = action.get("result_asset_id") or ""
+            if result_asset and result_asset not in fact_by_asset:
+                raise EvidenceValidationError(f"分镜《{scene.get('title')}》引用了不存在的结果素材")
+            if result_asset:
+                action_position = (
+                    scene_index, list(scene.get("asset_ids") or []).index(action["asset_id"])
+                )
+                result_position = asset_positions.get(result_asset)
+                if result_position and result_position < action_position:
+                    raise EvidenceValidationError(
+                        f"分镜《{scene.get('title')}》的结果素材 {result_asset} 早于点击出现"
+                    )
+            transition = transition_by_id.get(action.get("transition_id") or "")
+            if transition:
+                if action["asset_id"] != transition["before_asset_id"]:
+                    raise EvidenceValidationError(f"分镜《{scene.get('title')}》的动作不在操作前素材上")
+                if result_asset and result_asset != transition["after_asset_id"]:
+                    raise EvidenceValidationError(f"分镜《{scene.get('title')}》的动作结果与故事转移不一致")
         if scene.get("template") != "title":
             covered_assets.update(scene.get("asset_ids") or [])
     missing = set(fact_by_asset) - covered_assets
@@ -279,33 +429,47 @@ def _validate_scene_evidence(scenes: list[dict], facts: list[dict]) -> list[dict
     return scenes
 
 
-async def _model_plan(job: dict, facts: list[dict]) -> list[dict]:
+async def _model_plan(
+    job: dict, facts: list[dict], transitions: list[dict], _correction: str = ""
+) -> list[dict]:
     if not config.SELF_LLM_MODEL:
         raise SelfAgentError("未配置分镜模型")
     source = _planning_source(job)
     if not source:
         raise SelfAgentError("没有可用于规划分镜的内容")
     system = (
-        "你是知识视频导演。把材料整理成中文讲解分镜，只输出 JSON 数组。"
-        "每项字段为 title、narration、bullets、template、evidence_ids、asset_ids、actions；"
+        "你是知识视频导演。先把有序素材理解成操作前状态、动作、操作后状态和下一步，再输出中文讲解分镜 JSON 数组。"
+        "每项字段为 title、narration、bullets、template、evidence_ids、asset_ids、transition_ids、visual_cues、actions；"
         "template 只能是 title、steps、bullets、summary。"
-        "首尾分别为引入和总结；narration 是可直接朗读的完整旁白，bullets 最多 3 条。"
-        "图片内容只能依据素材事实库；每个内容分镜必须列出支持它的 evidence_ids 和对应 asset_ids。"
+        "首尾分别为引入和总结；narration 是可直接朗读的完整旁白，bullets 最多 3 条且只保留屏幕短句。"
+        "图片内容只能依据素材事实库和故事转移；每个内容分镜必须列出支持它的 evidence_ids 和对应 asset_ids。"
         "所有图片素材必须至少在一个非片头分镜的 asset_ids 中出现，按实际操作顺序绑定，不能遗漏或错配。"
-        "actions 最多 2 项，每项含 type（tap 或 highlight）、asset_id、target_label、narration_anchor；"
-        "target_label 必须逐字使用对应素材 controls 中的 label，narration_anchor 必须是 narration 中触发该动作的连续原文。"
+        "适合连续演示时，把 before_asset_id 和 after_asset_id 放在同一分镜，形成点击前、点击、结果出现的完整节拍。"
+        "transition_ids 必须引用故事转移；visual_cues 每项含 asset_id、narration_anchor，表示旁白讲到何处显示该图。"
+        "切图锚点选择第一句需要展示该素材的旁白，不要等到结果总结句才展示 after；动作结果仍必须晚于点击。"
+        "所有 narration_anchor 都必须是本镜 narration 的连续原文，第一张图也必须给出 visual_cue。"
+        "actions 最多 2 项，每项含 type（tap 或 highlight）、asset_id、target_label、narration_anchor、"
+        "transition_id、result_asset_id、result_narration_anchor；target_label 必须逐字使用对应素材 controls 中的 label。"
         "只有旁白明确讲解某个已定位控件时才添加动作；不确定控件位置时不要编造动作。"
         "note_only 事实只能使用用户备注明确提供的信息，不能当作已完成视觉识别。"
+        "relation_source=user_note 或 visual_comparison 且已有 after_asset_id 时，可以讲解对应结果，禁止再说未展示点击结果；"
+        "relation_source=upload_order 只能说随后看到，不能把顺序单独当作点击因果。"
         "不要编造事实库没有的操作、按钮、界面状态或结果，不要输出 Markdown 或解释。"
     )
     user = (
         f"视频标题：{job.get('title')}\n目标受众：{prompts.audience_label(job.get('audience'))}\n"
         f"目标时长：{job.get('duration') or '自适应'} 秒\n语言：{job.get('language') or 'zh'}\n"
         f"请按实际步骤生成 4 到 12 个分镜。\n\n材料与要求：\n{source[:24000]}\n\n"
-        f"素材事实库（图片内容的唯一事实来源）：\n{perception.facts_for_prompt(facts)}"
+        f"素材事实库（单图事实来源）：\n{perception.facts_for_prompt(facts)}\n\n"
+        f"有序故事转移（跨图关系与证据）：\n{json.dumps(transitions, ensure_ascii=False)}"
+        + (
+            f"\n\n上次输出未通过确定性校验：{_correction}\n"
+            "请重新输出完整 JSON，重排素材与分镜；结果素材首次出现必须晚于对应点击，不能省略任何素材。"
+            if _correction else ""
+        )
     )
     try:
-        async with httpx.AsyncClient(timeout=90) as client:
+        async with httpx.AsyncClient(timeout=180) as client:
             response = await client.post(
                 f"{config.SELF_LLM_BASE_URL}/chat/completions",
                 headers={"Authorization": f"Bearer {config.SELF_LLM_API_KEY}"},
@@ -326,8 +490,10 @@ async def _model_plan(job: dict, facts: list[dict]) -> list[dict]:
         content = payload["choices"][0]["message"]["content"]
         if isinstance(content, list):
             content = "".join(item.get("text") or "" for item in content if isinstance(item, dict))
-        return _validate_scene_evidence(_parse_storyboard(content), facts)
-    except EvidenceValidationError:
+        return _validate_scene_evidence(_parse_storyboard(content), facts, transitions)
+    except EvidenceValidationError as exc:
+        if not _correction:
+            return await _model_plan(job, facts, transitions, _correction=str(exc))
         raise
     except Exception as exc:
         raise SelfAgentError(f"模型分镜失败：{exc}") from exc
@@ -456,11 +622,13 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
     run_dir = config.SELF_WORK_DIR / job["id"] / uuid.uuid4().hex[:10]
     run_dir.mkdir(parents=True, exist_ok=True)
     progress("正在逐图理解素材并建立事实库…", "Perception：准备多模态素材感知")
-    facts = await perception.perceive_materials(job, run_dir, progress)
+    perception_document = await perception.perceive_materials(job, run_dir, progress)
+    facts = perception_document["facts"]
+    transitions = perception_document["transitions"]
     progress("正在基于事实库规划讲解结构与分镜…", "Planner：只能引用事实库中可证实的信息")
     planner = "local"
     try:
-        scenes = await _model_plan(job, facts)
+        scenes = await _model_plan(job, facts, transitions)
         planner = config.SELF_LLM_MODEL
     except EvidenceValidationError:
         raise
@@ -468,7 +636,9 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
         if config.SELF_LLM_MODEL:
             progress("模型分镜不可用，改用本地确定性规划", f"Planner：{exc}；已切换本地规划")
         scenes = _local_plan(job, facts)
-    _validate_scene_evidence(scenes, facts)
+    _attach_story_transitions(scenes, transitions)
+    _enforce_story_consistency(scenes, facts, transitions)
+    _validate_scene_evidence(scenes, facts, transitions)
 
     has_tts = bool(
         config.SELF_TTS_MODEL or config.SELF_TTS_COMMAND or shutil.which("say")
@@ -485,7 +655,7 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
     _scale_to_target(scenes, int(job.get("duration") or 0), has_tts)
     timeline_stats = _build_visual_timeline(scenes, facts)
     visual_report, timeline_stats = await _review_and_correct(
-        job, scenes, facts, run_dir, progress, has_tts, timeline_stats
+        job, scenes, facts, transitions, run_dir, progress, has_tts, timeline_stats
     )
     visual_quality_path = run_dir / "visual_quality.json"
     storyboard_path = run_dir / "storyboard.json"
@@ -496,7 +666,11 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
                 "material_facts_path": str(run_dir / "material_facts.json"),
                 "visual_quality_path": str(visual_quality_path),
                 "visual_quality_status": visual_report["status"],
-                "fact_count": len(facts), **timeline_stats, "scenes": scenes,
+                "fact_count": len(facts), "transition_count": len(transitions),
+                "story_perception_status": perception_document["story_perception_status"],
+                "story_transitions": transitions,
+                "timing_confidence": "estimated",
+                **timeline_stats, "scenes": scenes,
             },
             ensure_ascii=False, indent=2,
         ),
@@ -512,6 +686,8 @@ async def generate(job: dict, progress: Progress) -> dict[str, Any]:
         **info,
         "scene_count": len(scenes),
         "fact_count": len(facts),
+        "transition_count": len(transitions),
+        "timing_confidence": "estimated",
         **timeline_stats,
         "material_facts_path": str(run_dir / "material_facts.json"),
         "visual_quality_path": str(visual_quality_path),
@@ -555,6 +731,7 @@ def _apply_visual_repairs(
             if not repair["narration"]:
                 raise SelfAgentError(f"第 {scene_index} 镜修正旁白为空")
             scene["narration"] = repair["narration"]
+            scene["visual_cues"] = []
         if "bullets" in repair:
             scene["bullets"] = repair["bullets"]
         if "asset_ids" in repair:
@@ -564,6 +741,7 @@ def _apply_visual_repairs(
                     f"第 {scene_index} 镜修正引用了不存在的素材：{sorted(unknown)}"
                 )
             scene["asset_ids"] = repair["asset_ids"]
+            scene["visual_cues"] = []
             scene["evidence_ids"] = [
                 fact_by_asset[asset_id]["evidence_id"] for asset_id in repair["asset_ids"]
             ]
@@ -588,6 +766,7 @@ async def _review_and_correct(
     job: dict,
     scenes: list[dict],
     facts: list[dict],
+    transitions: list[dict],
     run_dir: Path,
     progress: Progress,
     has_tts: bool,
@@ -607,7 +786,9 @@ async def _review_and_correct(
         "correction_error": "",
         "passes": [],
     }
-    first = await critic.review_scenes(job, scenes, facts, run_dir, 1, progress)
+    first = await critic.review_scenes(
+        job, scenes, facts, run_dir, 1, progress, transitions=transitions
+    )
     report["passes"].append(first)
     final_reviews = {review["scene_index"]: review for review in first["reviews"]}
     major_reviews = [review for review in first["reviews"] if review["status"] == "revise"]
@@ -615,15 +796,30 @@ async def _review_and_correct(
     if major_reviews:
         candidate = None
         corrections: list[dict] = []
+        original_narrations = [scene.get("narration") or "" for scene in scenes]
         candidate_stats = timeline_stats
         try:
             candidate, corrections = _apply_visual_repairs(scenes, first["reviews"], facts)
             if corrections:
-                _validate_scene_evidence(candidate, facts)
-                for correction in corrections:
-                    if "narration" not in correction["fields"]:
+                _attach_story_transitions(candidate, transitions)
+                _enforce_story_consistency(candidate, facts, transitions)
+                _validate_scene_evidence(candidate, facts, transitions)
+                for index, candidate_scene in enumerate(candidate, start=1):
+                    original_narration = original_narrations[index - 1]
+                    if (candidate_scene.get("narration") or "") == original_narration:
                         continue
-                    index = correction["scene_index"]
+                    correction = next(
+                        (item for item in corrections if item["scene_index"] == index), None
+                    )
+                    if correction is None:
+                        correction = {
+                            "scene_index": index, "fields": [], "before": {}, "after": {}
+                        }
+                        corrections.append(correction)
+                    if "narration" not in correction["fields"]:
+                        correction["fields"].append("narration")
+                    correction["before"]["narration"] = original_narration
+                    correction["after"]["narration"] = candidate_scene["narration"]
                     progress(
                         f"正在重合成第 {index} 镜的修正旁白…",
                         f"Critic：第 {index} 镜旁白有界修正，其他分镜音频继续复用",
@@ -649,7 +845,7 @@ async def _review_and_correct(
                 "Critic：第一轮修正已提交，执行第二轮关键帧复检",
             )
             second = await critic.review_scenes(
-                job, scenes, facts, run_dir, 2, progress, corrected_indexes
+                job, scenes, facts, run_dir, 2, progress, corrected_indexes, transitions=transitions
             )
             report["passes"].append(second)
             final_reviews.update(
@@ -763,16 +959,127 @@ def _infer_action(scene: dict, fact: dict) -> dict | None:
     }
 
 
-def _action_time(scene: dict, visual: dict, action: dict, order: int) -> tuple[float, float]:
-    duration = float(scene["duration"])
-    segment_duration = visual["end"] - visual["start"]
-    anchor = action.get("narration_anchor") or ""
+def _beat_texts(narration: str) -> list[str]:
+    beats = []
+    for sentence in _SENTENCE_RE.findall(narration):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if len(sentence) <= 42:
+            beats.append(sentence)
+            continue
+        clauses = [item for item in re.findall(r"[^，,：:]+[，,：:]?", sentence) if item.strip()]
+        current = ""
+        for clause in clauses:
+            if current and len(current) + len(clause) > 34:
+                beats.append(current.strip())
+                current = clause.lstrip()
+            else:
+                current += clause
+        if current:
+            beats.append(current.strip())
+    return beats or [narration.strip()]
+
+
+def _build_narration_beats(scene: dict) -> None:
+    narration = scene.get("narration") or ""
+    texts = _beat_texts(narration)
+    duration = float(scene.get("duration") or 4.0)
+    spoken_duration = max(0.1, duration - (0.6 if scene.get("audio_path") else 0.0))
+    weights = [max(1, len(re.sub(r"\s", "", text))) for text in texts]
+    total = sum(weights)
+    beats = []
+    elapsed = 0.0
+    weight_done = 0
+    search_from = 0
+    for index, (text, weight) in enumerate(zip(texts, weights), start=1):
+        start = elapsed
+        weight_done += weight
+        end = spoken_duration if index == len(texts) else spoken_duration * weight_done / total
+        narration_start = narration.find(text, search_from)
+        if narration_start < 0:
+            narration_start = search_from
+        narration_end = narration_start + len(text)
+        search_from = narration_end
+        beats.append(
+            {
+                "beat_id": f"b{index:02d}",
+                "text": text,
+                "start": round(start, 3),
+                "end": round(max(start + 0.05, end), 3),
+                "narration_start": narration_start,
+                "narration_end": narration_end,
+                "timing_confidence": "estimated",
+            }
+        )
+        elapsed = end
+    scene["beats"] = beats
+    scene["subtitle_cues"] = [
+        {key: beat[key] for key in ("start", "end", "text")} for beat in beats
+    ]
+    scene["timing_confidence"] = "estimated"
+
+
+def _anchor_time(scene: dict, anchor: str, at_beat_start: bool = False) -> float | None:
     narration = scene.get("narration") or ""
     position = narration.find(anchor) if anchor else -1
-    if position >= 0:
-        spoken_duration = max(0.1, duration - (0.6 if scene.get("audio_path") else 0.0))
-        desired = position / max(1, len(narration)) * spoken_duration
-    else:
+    if position < 0:
+        return None
+    for beat in scene.get("beats") or []:
+        if beat["narration_start"] <= position < beat["narration_end"]:
+            if at_beat_start:
+                return beat["start"]
+            span = max(1, beat["narration_end"] - beat["narration_start"])
+            offset = (position - beat["narration_start"]) / span
+            return beat["start"] + offset * (beat["end"] - beat["start"])
+    duration = float(scene.get("duration") or 4.0)
+    spoken_duration = max(0.1, duration - (0.6 if scene.get("audio_path") else 0.0))
+    return position / max(1, len(narration)) * spoken_duration
+
+
+def _visual_starts(scene: dict, asset_ids: list[str], facts: dict[str, dict]) -> tuple[list[float], dict[str, str]]:
+    duration = float(scene.get("duration") or 4.0)
+    beats = scene.get("beats") or []
+    anchors = {
+        item["asset_id"]: item["narration_anchor"]
+        for item in scene.get("visual_cues") or []
+        if item.get("asset_id") in asset_ids
+    }
+    for action in scene.get("actions") or []:
+        result_asset = action.get("result_asset_id") or ""
+        result_anchor = action.get("result_narration_anchor") or ""
+        if result_asset in asset_ids and result_anchor:
+            anchors[result_asset] = result_anchor
+    for asset_id in asset_ids:
+        note = (facts[asset_id].get("user_note") or "").strip()
+        if asset_id not in anchors and 2 <= len(note) <= 80 and note in (scene.get("narration") or ""):
+            anchors[asset_id] = note
+    starts = [0.0]
+    if len(asset_ids) == 1:
+        return starts, anchors
+    minimum = min(1.2, duration / (len(asset_ids) + 1))
+    for index in range(1, len(asset_ids)):
+        asset_id = asset_ids[index]
+        desired = _anchor_time(scene, anchors.get(asset_id) or "", at_beat_start=True)
+        if desired is None:
+            beat_index = min(len(beats) - 1, index * len(beats) // len(asset_ids))
+            desired = beats[beat_index]["start"] if beats else duration * index / len(asset_ids)
+        for action in scene.get("actions") or []:
+            if action.get("result_asset_id") != asset_id:
+                continue
+            action_time = _anchor_time(scene, action.get("narration_anchor") or "")
+            if action_time is not None:
+                desired = max(desired, action_time + 0.8)
+        lower = starts[-1] + minimum
+        upper = max(lower, duration - minimum * (len(asset_ids) - index))
+        starts.append(min(max(desired, lower), upper))
+    return starts, anchors
+
+
+def _action_time(scene: dict, visual: dict, action: dict, order: int) -> tuple[float, float]:
+    segment_duration = visual["end"] - visual["start"]
+    desired = _anchor_time(scene, action.get("narration_anchor") or "")
+    if desired is None:
         desired = visual["start"] + min(0.8 + order * 1.6, max(0.0, segment_duration - 1.0))
     earliest = visual["start"] + min(0.25, segment_duration * 0.1)
     latest = max(earliest, visual["end"] - min(1.2, segment_duration * 0.6))
@@ -782,19 +1089,23 @@ def _action_time(scene: dict, visual: dict, action: dict, order: int) -> tuple[f
 
 
 def _build_visual_timeline(scenes: list[dict], facts: list[dict]) -> dict[str, Any]:
-    """把 Planner 素材与动作引用编译成以真实旁白时长为基准的渲染时间轴。"""
+    """把旁白句、素材 cue 和动作编译成可审计的估算对齐时间轴。"""
     fact_by_asset = {fact["asset_id"]: fact for fact in facts}
     warnings: list[str] = []
     action_count = 0
     segment_count = 0
+    beat_count = 0
     for scene in scenes:
+        _build_narration_beats(scene)
+        beat_count += len(scene["beats"])
         asset_ids = list(dict.fromkeys(scene.get("asset_ids") or [])) if scene.get("template") != "title" else []
         duration = float(scene.get("duration") or 4.0)
+        starts, anchors = _visual_starts(scene, asset_ids, fact_by_asset)
         visuals = []
         for index, asset_id in enumerate(asset_ids):
             fact = fact_by_asset[asset_id]
-            start = duration * index / len(asset_ids)
-            end = duration * (index + 1) / len(asset_ids)
+            start = starts[index]
+            end = starts[index + 1] if index + 1 < len(starts) else duration
             visual = {
                 "asset_id": asset_id,
                 "evidence_id": fact["evidence_id"],
@@ -802,6 +1113,8 @@ def _build_visual_timeline(scenes: list[dict], facts: list[dict]) -> dict[str, A
                 "image": fact.get("path"),
                 "start": round(start, 3),
                 "end": round(end, 3),
+                "narration_anchor": anchors.get(asset_id) or "",
+                "timing_confidence": "estimated",
                 "actions": [],
             }
             requested = [
@@ -825,11 +1138,15 @@ def _build_visual_timeline(scenes: list[dict], facts: list[dict]) -> dict[str, A
                         "bbox_normalized": control["bbox_normalized"],
                         "start": action_start,
                         "end": action_end,
+                        "transition_id": action.get("transition_id") or "",
+                        "result_asset_id": action.get("result_asset_id") or "",
+                        "timing_confidence": "estimated",
                     }
                 )
             if (
                 not visual["actions"]
                 and not scene.get("actions_locked")
+                and not scene.get("transition_ids")
                 and end - start >= 0.8
             ):
                 inferred = _infer_action(scene, fact)
@@ -845,6 +1162,7 @@ def _build_visual_timeline(scenes: list[dict], facts: list[dict]) -> dict[str, A
                             ),
                             "start": action_start,
                             "end": action_end,
+                            "timing_confidence": "estimated",
                         }
                     )
             action_count += len(visual["actions"])
@@ -855,6 +1173,8 @@ def _build_visual_timeline(scenes: list[dict], facts: list[dict]) -> dict[str, A
         "asset_coverage": len({visual["asset_id"] for scene in scenes for visual in scene["visuals"]}),
         "visual_segment_count": segment_count,
         "action_count": action_count,
+        "beat_count": beat_count,
+        "timing_confidence": "estimated",
         "action_warnings": warnings,
     }
 
